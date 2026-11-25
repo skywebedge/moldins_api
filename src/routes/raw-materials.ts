@@ -1,0 +1,453 @@
+import express, { Request, Response } from 'express';
+import { z } from 'zod';
+import { UserRole, MaterialUnit, AuditAction, Prisma } from '@prisma/client';
+import prisma from '../prisma';
+import { requireAuth, requirePermission, requireRole } from '../middleware/auth';
+
+const router = express.Router();
+
+const rawMaterialSchema = z.object({
+  name: z.string().min(2, 'Material ka naam kam se kam 2 akshar ka hona chahiye'),
+  nameHindi: z.string().optional().nullable(),
+  categoryId: z.string().min(1, 'Category chunna zaroori hai'),
+  unit: z.nativeEnum(MaterialUnit, {
+    errorMap: () => ({ message: 'मान्य Unit chunein (KG, CFT, NOS, GRAM, TONNE, LITRE)' }),
+  }),
+  minStock: z.union([z.number(), z.string()]).default(0),
+  avgPurchaseRate: z.union([z.number(), z.string()]).optional().nullable(),
+  imageUrl: z.string().optional().nullable(),
+});
+
+// GET /api/raw-materials/categories - List all categories
+router.get(
+  '/categories',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (_req: Request, res: Response) => {
+    try {
+      const categories = await prisma.materialCategory.findMany({
+        where: { deletedAt: null },
+        orderBy: { name: 'asc' },
+        include: {
+          _count: {
+            select: { rawMaterials: { where: { deletedAt: null } } },
+          },
+        },
+      });
+
+      return res.json({ success: true, data: categories });
+    } catch (error: any) {
+      console.error('Error fetching categories:', error);
+      return res.status(500).json({ success: false, message: 'Failed to load material categories.' });
+    }
+  }
+);
+
+// POST /api/raw-materials/categories - Add new category
+router.post(
+  '/categories',
+  requireAuth,
+  requireRole([UserRole.OWNER, UserRole.FACTORY_MANAGER, UserRole.STORE_KEEPER]),
+  async (req: Request, res: Response) => {
+    try {
+      const { name } = req.body;
+      if (!name || typeof name !== 'string' || name.trim().length < 2) {
+        return res.status(400).json({ success: false, message: 'Category name must be at least 2 characters long.' });
+      }
+
+      const existing = await prisma.materialCategory.findFirst({
+        where: { name: name.trim(), deletedAt: null },
+      });
+      if (existing) {
+        return res.status(409).json({ success: false, message: 'A category with this name already exists.' });
+      }
+
+      const category = await prisma.materialCategory.create({
+        data: {
+          name: name.trim(),
+          nameHindi: null,
+          createdBy: req.user?.id,
+        },
+        include: {
+          _count: {
+            select: { rawMaterials: { where: { deletedAt: null } } },
+          },
+        },
+      });
+
+      return res.status(201).json({
+        success: true,
+        data: category,
+        message: 'Category created successfully.',
+      });
+    } catch (error: any) {
+      console.error('Error creating category:', error);
+      return res.status(500).json({ success: false, message: 'Failed to save material category.' });
+    }
+  }
+);
+
+// PUT /api/raw-materials/categories/:id - Update category
+router.put(
+  '/categories/:id',
+  requireAuth,
+  requireRole([UserRole.OWNER, UserRole.FACTORY_MANAGER, UserRole.STORE_KEEPER]),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const { name } = req.body;
+
+      if (!name || typeof name !== 'string' || name.trim().length < 2) {
+        return res.status(400).json({ success: false, message: 'Category name must be at least 2 characters long.' });
+      }
+
+      const existing = await prisma.materialCategory.findUnique({
+        where: { id },
+      });
+
+      if (!existing || existing.deletedAt) {
+        return res.status(404).json({ success: false, message: 'Category not found.' });
+      }
+
+      const duplicate = await prisma.materialCategory.findFirst({
+        where: {
+          name: name.trim(),
+          deletedAt: null,
+          id: { not: id },
+        },
+      });
+      if (duplicate) {
+        return res.status(409).json({ success: false, message: 'Another category with this name already exists.' });
+      }
+
+      const updated = await prisma.materialCategory.update({
+        where: { id },
+        data: {
+          name: name.trim(),
+          nameHindi: null,
+        },
+        include: {
+          _count: {
+            select: { rawMaterials: { where: { deletedAt: null } } },
+          },
+        },
+      });
+
+      return res.json({
+        success: true,
+        data: updated,
+        message: 'Category updated successfully.',
+      });
+    } catch (error: any) {
+      console.error('Error updating category:', error);
+      return res.status(500).json({ success: false, message: 'Failed to update material category.' });
+    }
+  }
+);
+
+// DELETE /api/raw-materials/categories/:id - Soft delete category
+router.delete(
+  '/categories/:id',
+  requireAuth,
+  requireRole([UserRole.OWNER, UserRole.FACTORY_MANAGER, UserRole.STORE_KEEPER]),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const existing = await prisma.materialCategory.findUnique({
+        where: { id },
+        include: {
+          _count: {
+            select: { rawMaterials: { where: { deletedAt: null } } },
+          },
+        },
+      });
+
+      if (!existing || existing.deletedAt) {
+        return res.status(404).json({ success: false, message: 'Category not found.' });
+      }
+
+      if (existing._count.rawMaterials > 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot delete category: ${existing._count.rawMaterials} raw material(s) are assigned to it. Please reassign or delete those materials first.`,
+        });
+      }
+
+      await prisma.materialCategory.update({
+        where: { id },
+        data: { deletedAt: new Date() },
+      });
+
+      return res.json({
+        success: true,
+        message: 'Category deleted successfully.',
+      });
+    } catch (error: any) {
+      console.error('Error deleting category:', error);
+      return res.status(500).json({ success: false, message: 'Failed to delete material category.' });
+    }
+  }
+);
+
+// GET /api/raw-materials - List raw materials
+router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
+  try {
+    const { categoryId, lowStock, search } = req.query;
+
+    const where: Prisma.RawMaterialWhereInput = {
+      deletedAt: null,
+      ...(categoryId ? { categoryId: String(categoryId) } : {}),
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: String(search) } },
+              { nameHindi: { contains: String(search) } },
+            ],
+          }
+        : {}),
+    };
+
+    const materials = await prisma.rawMaterial.findMany({
+      where,
+      orderBy: { name: 'asc' },
+      include: {
+        category: {
+          select: { id: true, name: true, nameHindi: true },
+        },
+      },
+    });
+
+    // Check low stock condition: Balance < Minimum
+    const transformed = materials.map((m) => {
+      const current = Number(m.currentStock);
+      const min = Number(m.minStock);
+      const isLowStock = current < min;
+      return {
+        ...m,
+        isLowStock,
+        currentStockNum: current,
+        minStockNum: min,
+      };
+    });
+
+    const finalResult = lowStock === 'true' ? transformed.filter((m) => m.isLowStock) : transformed;
+
+    return res.json({
+      success: true,
+      data: finalResult,
+      total: finalResult.length,
+      lowStockCount: transformed.filter((m) => m.isLowStock).length,
+    });
+  } catch (error: any) {
+    console.error('Error fetching raw materials:', error);
+    return res.status(500).json({ success: false, message: 'Raw materials load nahi ho paye' });
+  }
+});
+
+// GET /api/raw-materials/:id - Single raw material
+router.get('/:id', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
+  try {
+    const material = await prisma.rawMaterial.findFirst({
+      where: { id: req.params.id, deletedAt: null },
+      include: {
+        category: true,
+        recipeItems: {
+          include: {
+            recipe: {
+              select: { id: true, name: true, grade: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!material) {
+      return res.status(404).json({ success: false, message: 'Raw material nahi mila' });
+    }
+
+    return res.json({ success: true, data: material });
+  } catch (error: any) {
+    console.error('Error fetching raw material:', error);
+    return res.status(500).json({ success: false, message: 'Material load nahi ho paya' });
+  }
+});
+
+// POST /api/raw-materials - Create raw material
+router.post(
+  '/',
+  requireAuth,
+  requireRole([UserRole.OWNER, UserRole.FACTORY_MANAGER, UserRole.STORE_KEEPER]),
+  async (req: Request, res: Response) => {
+    try {
+      const parsed = rawMaterialSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          success: false,
+          message: parsed.error.errors[0]?.message || 'Data sahi nahi hai',
+          errors: parsed.error.errors,
+        });
+      }
+
+      const { name, nameHindi, categoryId, unit, minStock, avgPurchaseRate, imageUrl } = parsed.data;
+
+      const material = await prisma.rawMaterial.create({
+        data: {
+          name,
+          nameHindi: nameHindi || null,
+          categoryId,
+          unit,
+          minStock: new Prisma.Decimal(minStock || 0),
+          avgPurchaseRate: avgPurchaseRate ? new Prisma.Decimal(avgPurchaseRate) : new Prisma.Decimal(0),
+          imageUrl: imageUrl || null,
+          createdBy: req.user?.id,
+        },
+        include: {
+          category: true,
+        },
+      });
+
+      // Audit Log
+      await prisma.auditLog.create({
+        data: {
+          entityType: 'RAW_MATERIAL',
+          entityId: material.id,
+          action: AuditAction.CREATE,
+          userId: req.user?.id,
+          userPhone: req.user?.phone,
+          userRole: req.user?.role,
+          newValues: material as any,
+          reason: `Naya raw material joda: ${material.name}`,
+        },
+      });
+
+      return res.status(201).json({
+        success: true,
+        data: material,
+        message: 'Raw material safaltapoorvak jud gaya (Material added successfully)',
+      });
+    } catch (error: any) {
+      console.error('Error creating raw material:', error);
+      return res.status(500).json({ success: false, message: 'Raw material save nahi ho paya' });
+    }
+  }
+);
+
+// PUT /api/raw-materials/:id - Update raw material
+router.put(
+  '/:id',
+  requireAuth,
+  requireRole([UserRole.OWNER, UserRole.FACTORY_MANAGER, UserRole.STORE_KEEPER]),
+  async (req: Request, res: Response) => {
+    try {
+      const existing = await prisma.rawMaterial.findFirst({
+        where: { id: req.params.id, deletedAt: null },
+      });
+
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Raw material nahi mila' });
+      }
+
+      const parsed = rawMaterialSchema.partial().safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          success: false,
+          message: parsed.error.errors[0]?.message || 'Data sahi nahi hai',
+          errors: parsed.error.errors,
+        });
+      }
+
+      const { name, nameHindi, categoryId, unit, minStock, avgPurchaseRate, imageUrl } = parsed.data;
+
+      const updated = await prisma.rawMaterial.update({
+        where: { id: req.params.id },
+        data: {
+          ...(name !== undefined ? { name } : {}),
+          ...(nameHindi !== undefined ? { nameHindi: nameHindi || null } : {}),
+          ...(categoryId !== undefined ? { categoryId } : {}),
+          ...(unit !== undefined ? { unit } : {}),
+          ...(minStock !== undefined && minStock !== '' && !isNaN(Number(minStock))
+            ? { minStock: new Prisma.Decimal(Number(minStock) || 0) }
+            : {}),
+          ...(avgPurchaseRate !== undefined && avgPurchaseRate !== '' && !isNaN(Number(avgPurchaseRate))
+            ? { avgPurchaseRate: new Prisma.Decimal(Number(avgPurchaseRate) || 0) }
+            : {}),
+          ...(imageUrl !== undefined ? { imageUrl: imageUrl || null } : {}),
+        } as Prisma.RawMaterialUncheckedUpdateInput,
+        include: {
+          category: true,
+        },
+      });
+
+      // Audit Log
+      await prisma.auditLog.create({
+        data: {
+          entityType: 'RAW_MATERIAL',
+          entityId: updated.id,
+          action: AuditAction.UPDATE,
+          userId: req.user?.id,
+          userPhone: req.user?.phone,
+          userRole: req.user?.role,
+          previousValues: existing as any,
+          newValues: updated as any,
+          reason: `Raw material badla gaya: ${updated.name}`,
+        },
+      });
+
+      return res.json({
+        success: true,
+        data: updated,
+        message: 'Raw material update ho gaya (Material updated successfully)',
+      });
+    } catch (error: any) {
+      console.error('Error updating raw material:', error);
+      return res.status(500).json({ success: false, message: 'Raw material update nahi ho paya' });
+    }
+  }
+);
+
+// DELETE /api/raw-materials/:id - Soft delete raw material
+router.delete(
+  '/:id',
+  requireAuth,
+  requireRole([UserRole.OWNER, UserRole.FACTORY_MANAGER, UserRole.STORE_KEEPER]),
+  async (req: Request, res: Response) => {
+    try {
+      const existing = await prisma.rawMaterial.findFirst({
+        where: { id: req.params.id, deletedAt: null },
+      });
+
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Raw material nahi mila' });
+      }
+
+      await prisma.rawMaterial.update({
+        where: { id: req.params.id },
+        data: { deletedAt: new Date() },
+      });
+
+      // Audit Log
+      await prisma.auditLog.create({
+        data: {
+          entityType: 'RAW_MATERIAL',
+          entityId: existing.id,
+          action: AuditAction.SOFT_DELETE,
+          userId: req.user?.id,
+          userPhone: req.user?.phone,
+          userRole: req.user?.role,
+          previousValues: existing as any,
+          reason: `Raw material hataya gaya: ${existing.name}`,
+        },
+      });
+
+      return res.json({
+        success: true,
+        message: 'Raw material hata diya gaya (Material deleted successfully)',
+      });
+    } catch (error: any) {
+      console.error('Error deleting raw material:', error);
+      return res.status(500).json({ success: false, message: 'Material hataya nahi ja saka' });
+    }
+  }
+);
+
+export default router;

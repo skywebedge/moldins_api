@@ -1,0 +1,204 @@
+import express, { Request, Response } from 'express';
+import { z } from 'zod';
+import { PaymentMode, Prisma } from '@prisma/client';
+import prisma from '../prisma';
+import { requireAuth, requirePermission } from '../middleware/auth';
+
+const router = express.Router();
+
+const rentalSchema = z.object({
+  rentalDate: z.string().optional(),
+  itemRented: z.string().min(1, 'किराए पर ली/दी गई वस्तु का नाम आवश्यक है (Item name is required)'),
+  ratePerDay: z.union([z.number(), z.string()]).refine((v) => Number(v) > 0, {
+    message: 'प्रति दिन / प्रति घंटा दर शून्य से अधिक होनी चाहिए',
+  }),
+  fromDate: z.string().min(1, 'प्रारंभ दिनांक आवश्यक है (From date is required)'),
+  toDate: z.string().min(1, 'अंतिम दिनांक आवश्यक है (To date is required)'),
+  totalDays: z.union([z.number(), z.string()]).optional(),
+  totalAmount: z.union([z.number(), z.string()]).optional(),
+  billingType: z.enum(['DAILY', 'HOURLY']).optional(),
+  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
+  photoUrl: z.string().optional().nullable(),
+  remarks: z.string().optional().nullable(),
+});
+
+// Helper: Calculate total days between two dates inclusive
+function calculateRentalDays(fromDateStr: string, toDateStr: string): number {
+  const from = new Date(fromDateStr);
+  const to = new Date(toDateStr);
+  const diffTime = to.getTime() - from.getTime();
+  const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)) + 1;
+  return Math.max(1, diffDays);
+}
+
+// GET /api/rentals - List factory rentals
+router.get(
+  '/',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { search, startDate, endDate } = req.query;
+
+      const where: Prisma.FactoryRentalWhereInput = {
+        deletedAt: null,
+        ...(search
+          ? {
+              OR: [
+                { itemRented: { contains: String(search) } },
+                { remarks: { contains: String(search) } },
+              ],
+            }
+          : {}),
+        ...(startDate || endDate
+          ? {
+              rentalDate: {
+                ...(startDate ? { gte: new Date(String(startDate)) } : {}),
+                ...(endDate ? { lte: new Date(String(endDate)) } : {}),
+              },
+            }
+          : {}),
+      };
+
+      const rentals = await prisma.factoryRental.findMany({
+        where,
+        orderBy: { rentalDate: 'desc' },
+      });
+
+      return res.json({ success: true, data: rentals });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// POST /api/rentals - Create factory rental entry with AUTO Amount = Days x Rate
+router.post(
+  '/',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const parsed = rentalSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message });
+      }
+
+      const data = parsed.data;
+      const calculatedDays = calculateRentalDays(data.fromDate, data.toDate);
+      const finalDays = data.totalDays !== undefined && Number(data.totalDays) > 0
+        ? Number(data.totalDays)
+        : calculatedDays;
+      const rate = Number(data.ratePerDay);
+      const totalAmount = data.totalAmount !== undefined && Number(data.totalAmount) > 0
+        ? new Prisma.Decimal(Number(data.totalAmount))
+        : new Prisma.Decimal(finalDays * rate);
+
+      const rental = await prisma.factoryRental.create({
+        data: {
+          rentalDate: data.rentalDate ? new Date(data.rentalDate) : new Date(),
+          itemRented: data.itemRented,
+          ratePerDay: new Prisma.Decimal(rate),
+          fromDate: new Date(data.fromDate),
+          toDate: new Date(data.toDate),
+          totalDays: new Prisma.Decimal(finalDays),
+          totalAmount,
+          paymentMode: data.paymentMode,
+          photoUrl: data.photoUrl,
+          remarks: data.remarks,
+          createdBy: (req as any).user?.name,
+        },
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: 'फैक्ट्री किराया एंट्री दर्ज की गई',
+        data: rental,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// GET /api/rentals/:id - Get single rental record
+router.get(
+  '/:id',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const record = await prisma.factoryRental.findUnique({
+        where: { id },
+      });
+      if (!record || record.deletedAt) {
+        return res.status(404).json({ success: false, error: 'Rental record not found' });
+      }
+      return res.json({ success: true, data: record });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// PUT /api/rentals/:id - Update rental record
+router.put(
+  '/:id',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const b = req.body;
+      const rate = b.ratePerDay !== undefined ? Number(b.ratePerDay) : undefined;
+      const days = b.totalDays !== undefined ? Number(b.totalDays) : undefined;
+
+      const dataToUpdate: any = {
+        ...(b.rentalDate ? { rentalDate: new Date(b.rentalDate) } : {}),
+        ...(b.itemRented !== undefined ? { itemRented: b.itemRented } : {}),
+        ...(b.fromDate ? { fromDate: new Date(b.fromDate) } : {}),
+        ...(b.toDate ? { toDate: new Date(b.toDate) } : {}),
+        ...(b.paymentMode ? { paymentMode: b.paymentMode } : {}),
+        ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),
+        ...(b.remarks !== undefined ? { remarks: b.remarks || null } : {}),
+      };
+      if (rate !== undefined) dataToUpdate.ratePerDay = new Prisma.Decimal(rate);
+      if (days !== undefined) dataToUpdate.totalDays = new Prisma.Decimal(days);
+      if (b.totalAmount !== undefined && Number(b.totalAmount) > 0) {
+        dataToUpdate.totalAmount = new Prisma.Decimal(Number(b.totalAmount));
+      } else if (rate !== undefined && days !== undefined) {
+        dataToUpdate.totalAmount = new Prisma.Decimal(rate * days);
+      }
+
+      const updated = await prisma.factoryRental.update({
+        where: { id },
+        data: dataToUpdate,
+      });
+      return res.json({ success: true, data: updated, message: 'किराया एंट्री अपडेट की गई' });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// DELETE /api/rentals/:id - Soft delete
+router.delete(
+  '/:id',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      await prisma.factoryRental.update({
+        where: { id },
+        data: { deletedAt: new Date() },
+      });
+      return res.json({ success: true, message: 'किराया रिकॉर्ड हटाया गया' });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+export default router;

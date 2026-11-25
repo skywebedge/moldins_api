@@ -1,0 +1,423 @@
+import { Router, Request, Response } from 'express';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { UserRole } from '@prisma/client';
+import prisma from '../prisma';
+import { requireAuth, requireRole } from '../middleware/auth';
+import { ROLE_LABELS } from '../config/permissions';
+import { sendWelcomeStaffCredentialsEmail } from '../services/mail';
+
+const router = Router();
+
+// All routes here strictly require authentication and OWNER role
+router.use(requireAuth);
+router.use(requireRole(UserRole.OWNER));
+
+const createUserSchema = z.object({
+  email: z.string().email('Sahi email darj karein (Valid email is required)'),
+  phone: z.string().min(10, 'Mobile number kam se kam 10 anko ka hona chahiye').max(15).optional().or(z.literal('')),
+  name: z.string().min(2, 'Naam kam se kam 2 aksharo ka hona chahiye'),
+  password: z.string().min(6, 'Password kam se kam 6 aksharo ka hona chahiye'),
+  role: z.nativeEnum(UserRole),
+  assignedSiteIds: z.array(z.string()).optional(),
+});
+
+const updateUserSchema = z.object({
+  email: z.string().email('Sahi email darj karein').optional().or(z.literal('')),
+  phone: z.string().min(10).max(15).optional().or(z.literal('')),
+  name: z.string().min(2).optional(),
+  role: z.nativeEnum(UserRole).optional(),
+  isActive: z.boolean().optional(),
+  assignedSiteIds: z.array(z.string()).optional(),
+});
+
+// GET /api/users - List all users
+router.get('/', async (_req: Request, res: Response) => {
+  try {
+    const users = await prisma.user.findMany({
+      where: { deletedAt: null },
+      select: {
+        id: true,
+        phone: true,
+        name: true,
+        email: true,
+        role: true,
+        isActive: true,
+        assignedSiteIds: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const enrichedUsers = users.map((u) => ({
+      ...u,
+      roleLabel: ROLE_LABELS[u.role] || { hi: u.role, en: u.role },
+    }));
+
+    return res.json({
+      success: true,
+      users: enrichedUsers,
+      data: enrichedUsers,
+    });
+  } catch (error: any) {
+    console.error('Fetch users error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Users ki soochi prapt karne me truti aayi (Error fetching users)',
+    });
+  }
+});
+
+// GET /api/users/:id - Get single user details
+router.get('/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const user = await prisma.user.findFirst({
+      where: { id, deletedAt: null },
+      select: {
+        id: true,
+        phone: true,
+        name: true,
+        email: true,
+        role: true,
+        isActive: true,
+        assignedSiteIds: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User nahi mila (User not found)',
+      });
+    }
+
+    const enrichedUser = {
+      ...user,
+      roleLabel: ROLE_LABELS[user.role] || { hi: user.role, en: user.role },
+    };
+
+    return res.json({
+      success: true,
+      user: enrichedUser,
+      data: enrichedUser,
+    });
+  } catch (error: any) {
+    console.error('Fetch user error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'User prapt karne me truti aayi',
+    });
+  }
+});
+
+// POST /api/users - Create new user
+router.post('/', async (req: Request, res: Response) => {
+  try {
+    const parseResult = createUserSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      return res.status(400).json({
+        success: false,
+        message: parseResult.error.errors[0]?.message || 'Galat data bheja gaya hai',
+      });
+    }
+
+    const { phone, name, email, password, role, assignedSiteIds } = parseResult.data;
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanPhone = phone && phone.trim()
+      ? phone.trim()
+      : '98' + Math.floor(10000000 + Math.random() * 90000000);
+
+    // Check if email already registered
+    const existingEmail = await prisma.user.findFirst({
+      where: { email: cleanEmail, deletedAt: null },
+    });
+    if (existingEmail) {
+      return res.status(400).json({
+        success: false,
+        message: 'यह ईमेल पता पहले से किसी अन्य खाते में दर्ज है (This email is already registered).',
+      });
+    }
+
+    // Check if phone already registered (if provided)
+    if (phone && phone.trim()) {
+      const existingPhone = await prisma.user.findFirst({
+        where: { phone: cleanPhone, deletedAt: null },
+      });
+      if (existingPhone) {
+        return res.status(400).json({
+          success: false,
+          message: 'यह मोबाइल नंबर पहले से दर्ज है (This mobile number is already registered).',
+        });
+      }
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 12);
+
+    const newUser = await prisma.user.create({
+      data: {
+        phone: cleanPhone,
+        name: name.trim(),
+        email: cleanEmail,
+        password: hashedPassword,
+        role,
+        assignedSiteIds: assignedSiteIds && assignedSiteIds.length > 0 ? assignedSiteIds : undefined,
+        createdBy: req.user?.id,
+      },
+      select: {
+        id: true,
+        phone: true,
+        name: true,
+        email: true,
+        role: true,
+        isActive: true,
+        assignedSiteIds: true,
+        createdAt: true,
+      },
+    });
+
+    // Create AuditLog
+    await prisma.auditLog.create({
+      data: {
+        entityType: 'USER',
+        entityId: newUser.id,
+        action: 'CREATE',
+        userId: req.user?.id,
+        userPhone: req.user?.phone,
+        userRole: req.user?.role,
+        newValues: newUser,
+        reason: 'New staff member provisioned by Owner',
+      },
+    });
+
+    // Send welcome credentials email if email is provided
+    if (newUser.email) {
+      sendWelcomeStaffCredentialsEmail(
+        newUser.email,
+        newUser.name,
+        newUser.phone,
+        newUser.role,
+        password
+      ).catch((e) => console.warn('Welcome email error:', e));
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: 'New staff member successfully created and access granted.',
+      user: newUser,
+      data: newUser,
+    });
+  } catch (error: any) {
+    console.error('Create user error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'User banane me samasya aayi (Error creating user)',
+    });
+  }
+});
+
+// PUT /api/users/:id - Update user
+router.put('/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const parseResult = updateUserSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      return res.status(400).json({
+        success: false,
+        message: parseResult.error.errors[0]?.message || 'Galat data bheja gaya hai',
+      });
+    }
+
+    const targetUser = await prisma.user.findUnique({
+      where: { id },
+    });
+
+    if (!targetUser || targetUser.deletedAt !== null) {
+      return res.status(404).json({
+        success: false,
+        message: 'User nahi mila (User not found)',
+      });
+    }
+
+    const updateData: any = {};
+    if (parseResult.data.name !== undefined) updateData.name = parseResult.data.name.trim();
+    if (parseResult.data.phone !== undefined) updateData.phone = parseResult.data.phone.trim();
+    if (parseResult.data.email !== undefined) updateData.email = parseResult.data.email ? parseResult.data.email.trim() : null;
+    if (parseResult.data.role !== undefined) updateData.role = parseResult.data.role;
+    if (parseResult.data.isActive !== undefined) updateData.isActive = parseResult.data.isActive;
+    if (parseResult.data.assignedSiteIds !== undefined) {
+      updateData.assignedSiteIds = parseResult.data.assignedSiteIds.length > 0
+        ? parseResult.data.assignedSiteIds
+        : undefined;
+    }
+
+    const updatedUser = await prisma.user.update({
+      where: { id },
+      data: updateData,
+      select: {
+        id: true,
+        phone: true,
+        name: true,
+        email: true,
+        role: true,
+        isActive: true,
+        assignedSiteIds: true,
+        updatedAt: true,
+      },
+    });
+
+    // Create AuditLog
+    await prisma.auditLog.create({
+      data: {
+        entityType: 'USER',
+        entityId: updatedUser.id,
+        action: 'UPDATE',
+        userId: req.user?.id,
+        userPhone: req.user?.phone,
+        userRole: req.user?.role,
+        previousValues: {
+          name: targetUser.name,
+          phone: targetUser.phone,
+          role: targetUser.role,
+          isActive: targetUser.isActive,
+          assignedSiteIds: targetUser.assignedSiteIds,
+        },
+        newValues: updatedUser,
+        reason: 'User details updated by Owner',
+      },
+    });
+
+    return res.json({
+      success: true,
+      message: 'User details update ho gayi (User updated successfully)',
+      user: updatedUser,
+      data: updatedUser,
+    });
+  } catch (error: any) {
+    console.error('Update user error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'User update karne me samasya aayi (Error updating user)',
+    });
+  }
+});
+
+// POST /api/users/:id/reset-password - Reset password
+router.post('/:id/reset-password', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const { newPassword } = req.body;
+
+    if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password kam se kam 6 aksharo ka hona chahiye',
+      });
+    }
+
+    const targetUser = await prisma.user.findUnique({
+      where: { id },
+    });
+
+    if (!targetUser || targetUser.deletedAt !== null) {
+      return res.status(404).json({
+        success: false,
+        message: 'User nahi mila (User not found)',
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 12);
+
+    await prisma.user.update({
+      where: { id },
+      data: { password: hashedPassword },
+    });
+
+    // Create AuditLog
+    await prisma.auditLog.create({
+      data: {
+        entityType: 'USER',
+        entityId: id,
+        action: 'UPDATE',
+        userId: req.user?.id,
+        userPhone: req.user?.phone,
+        userRole: req.user?.role,
+        reason: 'User password reset by Owner',
+      },
+    });
+
+    return res.json({
+      success: true,
+      message: 'Naya password set ho gaya hai (Password reset successful)',
+    });
+  } catch (error: any) {
+    console.error('Reset password error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Password reset karne me samasya aayi (Error resetting password)',
+    });
+  }
+});
+
+// DELETE /api/users/:id - Soft delete user
+router.delete('/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+
+    if (id === req.user?.id) {
+      return res.status(400).json({
+        success: false,
+        message: 'Aap apna swayam ka account delete nahi kar sakte (Cannot delete own account)',
+      });
+    }
+
+    const targetUser = await prisma.user.findUnique({
+      where: { id },
+    });
+
+    if (!targetUser || targetUser.deletedAt !== null) {
+      return res.status(404).json({
+        success: false,
+        message: 'User nahi mila (User not found)',
+      });
+    }
+
+    await prisma.user.update({
+      where: { id },
+      data: {
+        deletedAt: new Date(),
+        isActive: false,
+      },
+    });
+
+    // Create AuditLog
+    await prisma.auditLog.create({
+      data: {
+        entityType: 'USER',
+        entityId: id,
+        action: 'SOFT_DELETE',
+        userId: req.user?.id,
+        userPhone: req.user?.phone,
+        userRole: req.user?.role,
+        previousValues: { phone: targetUser.phone, name: targetUser.name, role: targetUser.role },
+        reason: 'User deleted by Owner',
+      },
+    });
+
+    return res.json({
+      success: true,
+      message: 'User safalta se hata diya gaya hai (User deleted successfully)',
+    });
+  } catch (error: any) {
+    console.error('Delete user error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'User hatane me samasya aayi (Error deleting user)',
+    });
+  }
+});
+
+export default router;

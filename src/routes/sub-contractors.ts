@@ -1,0 +1,235 @@
+import express, { Request, Response } from 'express';
+import { z } from 'zod';
+import { PaymentMode, PartyType, Prisma } from '@prisma/client';
+import prisma from '../prisma';
+import { requireAuth, requirePermission } from '../middleware/auth';
+
+const router = express.Router();
+
+const subContractorWorkSchema = z.object({
+  subContractorId: z.string().min(1, 'सब-ठेकेदार चुनना आवश्यक है'),
+  date: z.string().optional(),
+  itemWork: z.string().min(1, 'कार्य / काम का विवरण आवश्यक है'),
+  quantity: z.union([z.number(), z.string()]).refine((v) => Number(v) > 0, {
+    message: 'मात्रा शून्य से अधिक होनी चाहिए',
+  }),
+  rate: z.union([z.number(), z.string()]).refine((v) => Number(v) >= 0, {
+    message: 'दर अमान्य है',
+  }),
+  paidAmount: z.union([z.number(), z.string()]).default(0),
+  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
+  remarks: z.string().optional().nullable(),
+});
+
+// GET /api/sub-contractors - List ledger entries with contractor details & balance
+router.get(
+  '/',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { subContractorId, startDate, endDate, search } = req.query;
+
+      const where: Prisma.SubContractorLedgerWhereInput = {
+        deletedAt: null,
+        ...(subContractorId ? { subContractorId: String(subContractorId) } : {}),
+        ...(startDate || endDate
+          ? {
+              date: {
+                ...(startDate ? { gte: new Date(String(startDate)) } : {}),
+                ...(endDate ? { lte: new Date(String(endDate)) } : {}),
+              },
+            }
+          : {}),
+        ...(search
+          ? {
+              OR: [
+                { itemWork: { contains: String(search) } },
+                { subContractor: { name: { contains: String(search) } } },
+              ],
+            }
+          : {}),
+      };
+
+      const entries = await prisma.subContractorLedger.findMany({
+        where,
+        orderBy: { date: 'desc' },
+        include: {
+          subContractor: {
+            select: { id: true, name: true, nameHindi: true, phone: true },
+          },
+        },
+      });
+
+      // Calculate summary totals per sub-contractor
+      const summaryByContractor: Record<
+        string,
+        { name: string; totalWork: number; totalPaid: number; balance: number }
+      > = {};
+
+      for (const e of entries) {
+        const id = e.subContractorId;
+        const name = e.subContractor?.name || 'Unknown';
+        if (!summaryByContractor[id]) {
+          summaryByContractor[id] = { name, totalWork: 0, totalPaid: 0, balance: 0 };
+        }
+        summaryByContractor[id].totalWork += Number(e.workAmount);
+        summaryByContractor[id].totalPaid += Number(e.paidAmount);
+        summaryByContractor[id].balance += Number(e.balanceAmount);
+      }
+
+      return res.json({
+        success: true,
+        data: entries,
+        summary: Object.values(summaryByContractor),
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// POST /api/sub-contractors - Record sub-contractor work & payment with AUTO calculations
+router.post(
+  '/',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const parsed = subContractorWorkSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message });
+      }
+
+      const data = parsed.data;
+      const contractor = await prisma.party.findUnique({
+        where: { id: data.subContractorId },
+      });
+      if (!contractor) {
+        return res.status(404).json({ success: false, error: 'ठेकेदार नहीं मिला' });
+      }
+
+      const qty = new Prisma.Decimal(data.quantity);
+      const rate = new Prisma.Decimal(data.rate);
+      const workAmount = qty.mul(rate);
+      const paid = new Prisma.Decimal(data.paidAmount || 0);
+      const balanceAmount = workAmount.sub(paid);
+
+      const record = await prisma.subContractorLedger.create({
+        data: {
+          subContractorId: data.subContractorId,
+          date: data.date ? new Date(data.date) : new Date(),
+          itemWork: data.itemWork,
+          quantity: qty,
+          rate,
+          workAmount,
+          paidAmount: paid,
+          balanceAmount,
+          paymentMode: data.paymentMode,
+          remarks: data.remarks,
+          createdBy: (req as any).user?.name,
+        },
+        include: { subContractor: true },
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: 'सब-ठेकेदार खाता एंट्री दर्ज की गई',
+        data: record,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// GET /api/sub-contractors/:id - Get single sub-contractor entry
+router.get(
+  '/:id',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const record = await prisma.subContractorLedger.findUnique({
+        where: { id },
+      });
+      if (!record || record.deletedAt) {
+        return res.status(404).json({ success: false, error: 'Sub-contractor record not found' });
+      }
+      return res.json({ success: true, data: record });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// PUT /api/sub-contractors/:id - Update sub contractor ledger
+router.put(
+  '/:id',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const b = req.body;
+      const qty = b.quantity !== undefined ? Number(b.quantity) : undefined;
+      const rate = b.rate !== undefined ? Number(b.rate) : undefined;
+      const paid = b.paidAmount !== undefined ? Number(b.paidAmount) : undefined;
+
+      const dataToUpdate: any = {
+        ...(b.subContractorId ? { subContractorId: b.subContractorId } : {}),
+        ...(b.date ? { date: new Date(b.date) } : {}),
+        ...(b.itemWork !== undefined ? { itemWork: b.itemWork } : {}),
+        ...(b.paymentMode ? { paymentMode: b.paymentMode } : {}),
+        ...(b.remarks !== undefined ? { remarks: b.remarks || null } : {}),
+      };
+
+      if (qty !== undefined) dataToUpdate.quantity = new Prisma.Decimal(qty);
+      if (rate !== undefined) dataToUpdate.rate = new Prisma.Decimal(rate);
+      if (paid !== undefined) dataToUpdate.paidAmount = new Prisma.Decimal(paid);
+
+      if (qty !== undefined || rate !== undefined || paid !== undefined) {
+        const existing = await prisma.subContractorLedger.findUnique({ where: { id } });
+        if (existing) {
+          const q = qty !== undefined ? qty : Number(existing.quantity);
+          const r = rate !== undefined ? rate : Number(existing.rate);
+          const p = paid !== undefined ? paid : Number(existing.paidAmount);
+          const work = q * r;
+          dataToUpdate.workAmount = new Prisma.Decimal(work);
+          dataToUpdate.balanceAmount = new Prisma.Decimal(work - p);
+        }
+      }
+
+      const updated = await prisma.subContractorLedger.update({
+        where: { id },
+        data: dataToUpdate,
+        include: { subContractor: true },
+      });
+      return res.json({ success: true, data: updated, message: 'सब-ठेकेदार खाता अपडेट किया गया' });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// DELETE /api/sub-contractors/:id - Soft delete
+router.delete(
+  '/:id',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      await prisma.subContractorLedger.update({
+        where: { id },
+        data: { deletedAt: new Date() },
+      });
+      return res.json({ success: true, message: 'खाता रिकॉर्ड हटाया गया' });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+export default router;

@@ -1,0 +1,120 @@
+import express, { Request, Response } from 'express';
+import { requireAuth, requirePermission } from '../middleware/auth';
+import prisma from '../prisma';
+import { calculateProductionCapacity } from '../services/productionCapacity';
+
+const router = express.Router();
+
+// GET /api/production-capacity/calculate
+router.get(
+  '/calculate',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const productId = req.query.productId as string;
+      const targetPieces = req.query.targetPieces ? parseInt(req.query.targetPieces as string, 10) : 0;
+      const grade = req.query.grade as string | undefined;
+
+      if (!productId) {
+        return res.status(400).json({ success: false, error: 'Product ID is required' });
+      }
+
+      const result = await calculateProductionCapacity(productId, targetPieces, grade);
+      return res.json({ success: true, data: result });
+    } catch (err: any) {
+      console.error('Error calculating production capacity:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+);
+
+// GET /api/production-capacity/dashboard-kpis - Multi-product summary for Owner Dashboard
+router.get(
+  '/dashboard-kpis',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (_req: Request, res: Response) => {
+    try {
+      const products = await prisma.product.findMany({
+        where: { deletedAt: null },
+        orderBy: { name: 'asc' },
+      });
+
+      // Calculate pending orders per product: (Total Ordered - Total Dispatched)
+      const orders = await prisma.order.findMany({
+        where: { deletedAt: null },
+        include: { items: true },
+      });
+
+      const challans = await prisma.deliveryChallan.findMany({
+        where: { deletedAt: null },
+        include: { items: true },
+      });
+
+      const productOrderMap = new Map<string, number>();
+      orders.forEach((o) => {
+        o.items.forEach((it) => {
+          const current = productOrderMap.get(it.productId) || 0;
+          productOrderMap.set(it.productId, current + Number(it.orderedQty || 0));
+        });
+      });
+
+      const productDispatchMap = new Map<string, number>();
+      challans.forEach((c) => {
+        c.items.forEach((it) => {
+          const current = productDispatchMap.get(it.productId) || 0;
+          productDispatchMap.set(it.productId, current + Number(it.pieces || 0));
+        });
+      });
+
+      const productRows = [];
+      let totalAlerts = 0;
+
+      for (const prod of products) {
+        const ordered = productOrderMap.get(prod.id) || 0;
+        const dispatched = productDispatchMap.get(prod.id) || 0;
+        const pendingOrder = Math.max(0, ordered - dispatched);
+
+        let cap;
+        try {
+          cap = await calculateProductionCapacity(prod.id, pendingOrder);
+        } catch {
+          cap = null;
+        }
+
+        const canMake = cap?.possiblePieces || 0;
+        const shortBy = Math.max(0, pendingOrder - canMake);
+        const hasAlert = pendingOrder > canMake;
+        if (hasAlert) totalAlerts++;
+
+        productRows.push({
+          productId: prod.id,
+          productName: prod.name,
+          grade: prod.grade,
+          size: prod.size,
+          pendingOrder,
+          canMake,
+          shortBy,
+          hasAlert,
+          limitingMaterial: cap?.limitingMaterial?.name || '—',
+          shortageList: cap?.shortageList || [],
+        });
+      }
+
+      return res.json({
+        success: true,
+        data: {
+          products: productRows,
+          totalAlerts,
+          hasRedAlert: totalAlerts > 0,
+        },
+      });
+    } catch (err: any) {
+      console.error('Error fetching capacity dashboard KPIs:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+);
+
+export default router;

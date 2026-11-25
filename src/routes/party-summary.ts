@@ -1,0 +1,201 @@
+import express, { Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
+import prisma from '../prisma';
+import { requireAuth, requirePermission } from '../middleware/auth';
+
+const router = express.Router();
+
+// GET /api/party-summary - Per party Inward, Outward, P&L, GST, Cash vs Credit
+router.get(
+  '/',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { partyId, period } = req.query;
+
+      // 1. Fetch parties
+      const parties = await prisma.party.findMany({
+        where: {
+          deletedAt: null,
+          ...(partyId ? { id: String(partyId) } : {}),
+        },
+        orderBy: { name: 'asc' },
+      });
+
+      // 2. Aggregate inward purchases from MaterialEntry per party
+      const materialEntries = await prisma.materialEntry.findMany({
+        where: { deletedAt: null },
+      });
+
+      // 3. Aggregate outward sales from DeliveryChallan per party
+      const deliveryChallans = await prisma.deliveryChallan.findMany({
+        where: { deletedAt: null },
+      });
+
+      // 4. Aggregate quotations and orders per party
+      const quotations = await prisma.quotation.findMany({
+        where: { deletedAt: null },
+      });
+
+      // 5. Aggregate sub-contractor ledger per contractor
+      const subContractorLedgers = await prisma.subContractorLedger.findMany({
+        where: { deletedAt: null },
+      });
+
+      const partySummaryList = parties.map((p) => {
+        // Inward entries for this party (as supplier)
+        const inwardItems = materialEntries.filter((m) => m.supplierId === p.id);
+        let inwardTotal = inwardItems.reduce((sum, m) => sum + Number(m.amount || 0), 0);
+
+        // Outward challans for this party (as client)
+        const outwardItems = deliveryChallans.filter((c) => c.partyId === p.id);
+        const outwardTotal = outwardItems.reduce((sum, c) => sum + Number(c.totalAmount || 0), 0);
+
+        // Sub-contractor labor entries
+        const contractorItems = subContractorLedgers.filter((s) => s.subContractorId === p.id);
+        const contractorWorkTotal = contractorItems.reduce((sum, s) => sum + Number(s.workAmount || 0), 0);
+        const contractorPaidTotal = contractorItems.reduce((sum, s) => sum + Number(s.paidAmount || 0), 0);
+        const contractorBalance = contractorWorkTotal - contractorPaidTotal;
+
+        if (p.type === 'SUB_CONTRACTOR') {
+          inwardTotal = contractorWorkTotal;
+        }
+
+        // Cash vs Credit breakdown
+        const cashOutward = outwardItems
+          .filter((c) => c.paymentMode === 'CASH')
+          .reduce((sum, c) => sum + Number(c.totalAmount || 0), 0);
+        const creditOutward = outwardItems
+          .filter((c) => c.paymentMode === 'CREDIT')
+          .reduce((sum, c) => sum + Number(c.totalAmount || 0), 0);
+
+        // Quotations count
+        const partyQuotes = quotations.filter((q) => q.partyId === p.id);
+        const quotedTotal = partyQuotes.reduce((sum, q) => sum + Number(q.totalAmount || 0), 0);
+
+        // Profit / Net Margin Estimate: Outward - Inward
+        const netPnL = outwardTotal - inwardTotal;
+        const currentBalance =
+          p.type === 'SUB_CONTRACTOR' ? contractorBalance : Number(p.currentBalance || 0);
+
+        return {
+          id: p.id,
+          name: p.name,
+          nameHindi: p.nameHindi,
+          type: p.type, // CLIENT, SUPPLIER, SUB_CONTRACTOR
+          phone: p.phone,
+          gstin: p.gstin || 'Unregistered',
+          address: p.address,
+          inwardAmount: inwardTotal,
+          outwardAmount: outwardTotal,
+          cashOutward,
+          creditOutward,
+          quotedTotal,
+          netPnL,
+          currentBalance,
+          transactionCount: inwardItems.length + outwardItems.length + contractorItems.length,
+        };
+      });
+
+      // Overall totals
+      const totalInwardAll = partySummaryList.reduce((sum, p) => sum + p.inwardAmount, 0);
+      const totalOutwardAll = partySummaryList.reduce((sum, p) => sum + p.outwardAmount, 0);
+      const totalCreditOutstanding = partySummaryList.reduce((sum, p) => sum + p.creditOutward, 0);
+
+      return res.json({
+        success: true,
+        data: partySummaryList,
+        totals: {
+          totalInward: totalInwardAll,
+          totalOutward: totalOutwardAll,
+          totalCreditOutstanding,
+          netPosition: totalOutwardAll - totalInwardAll,
+        },
+      });
+    } catch (error: any) {
+      console.error('Error fetching party summary:', error);
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// GET /api/party-summary/:id - Single Party Summary & Ledger Details
+router.get(
+  '/:id',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+
+      const party = await prisma.party.findUnique({
+        where: { id },
+      });
+
+      if (!party || party.deletedAt) {
+        return res.status(404).json({ success: false, message: 'Party nahi mili' });
+      }
+
+      // Aggregate inward purchases from MaterialEntry
+      const materialEntries = await prisma.materialEntry.findMany({
+        where: { supplierId: party.id, deletedAt: null },
+        include: { rawMaterial: true },
+        orderBy: { entryDate: 'desc' },
+      });
+      let inwardTotal = materialEntries.reduce((sum, m) => sum + Number(m.amount || 0), 0);
+
+      // Aggregate outward sales from DeliveryChallan
+      const deliveryChallans = await prisma.deliveryChallan.findMany({
+        where: { partyId: party.id, deletedAt: null },
+        include: { items: { include: { product: true } } },
+        orderBy: { date: 'desc' },
+      });
+      const outwardTotal = deliveryChallans.reduce((sum, c) => sum + Number(c.totalAmount || 0), 0);
+
+      // Sub-contractor ledger entries
+      const subContractorLedgers = await prisma.subContractorLedger.findMany({
+        where: { subContractorId: party.id, deletedAt: null },
+        orderBy: { date: 'desc' },
+      });
+      const contractorWorkTotal = subContractorLedgers.reduce((sum, s) => sum + Number(s.workAmount || 0), 0);
+      const contractorPaidTotal = subContractorLedgers.reduce((sum, s) => sum + Number(s.paidAmount || 0), 0);
+      const contractorBalance = contractorWorkTotal - contractorPaidTotal;
+
+      if (party.type === 'SUB_CONTRACTOR') {
+        inwardTotal = contractorWorkTotal;
+      }
+
+      const netPnL = outwardTotal - inwardTotal;
+      const currentBalance =
+        party.type === 'SUB_CONTRACTOR' ? contractorBalance : Number(party.currentBalance || 0);
+
+      return res.json({
+        success: true,
+        data: {
+          id: party.id,
+          name: party.name,
+          nameHindi: party.nameHindi,
+          type: party.type,
+          phone: party.phone,
+          gstin: party.gstin || 'Unregistered',
+          address: party.address,
+          inwardAmount: inwardTotal,
+          outwardAmount: outwardTotal,
+          contractorWorkTotal,
+          contractorPaidTotal,
+          netPnL,
+          currentBalance,
+          materialEntries,
+          deliveryChallans,
+          subContractorLedgers,
+        },
+      });
+    } catch (error: any) {
+      console.error('Error fetching party detail:', error);
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+export default router;

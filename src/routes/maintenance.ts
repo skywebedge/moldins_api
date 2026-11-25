@@ -1,0 +1,190 @@
+import express, { Request, Response } from 'express';
+import { z } from 'zod';
+import { PaymentMode, Prisma } from '@prisma/client';
+import prisma from '../prisma';
+import { requireAuth, requirePermission } from '../middleware/auth';
+
+const router = express.Router();
+
+const maintenanceSchema = z.object({
+  maintenanceDate: z.string().optional(),
+  itemMachine: z.string().min(1, 'मशीन / उपकरण का नाम आवश्यक है'),
+  technicianName: z.string().min(1, 'मिस्त्री / तकनीशियन का नाम आवश्यक है'),
+  materialUsed: z.string().optional().nullable(),
+  labourCost: z.union([z.number(), z.string()]).default(0),
+  materialCost: z.union([z.number(), z.string()]).default(0),
+  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
+  photoUrl: z.string().optional().nullable(),
+  remarks: z.string().optional().nullable(),
+});
+
+// GET /api/maintenance - List maintenance records
+router.get(
+  '/',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { search, startDate, endDate } = req.query;
+
+      const where: Prisma.FactoryMaintenanceWhereInput = {
+        deletedAt: null,
+        ...(search
+          ? {
+              OR: [
+                { itemMachine: { contains: String(search) } },
+                { technicianName: { contains: String(search) } },
+                { materialUsed: { contains: String(search) } },
+              ],
+            }
+          : {}),
+        ...(startDate || endDate
+          ? {
+              maintenanceDate: {
+                ...(startDate ? { gte: new Date(String(startDate)) } : {}),
+                ...(endDate ? { lte: new Date(String(endDate)) } : {}),
+              },
+            }
+          : {}),
+      };
+
+      const records = await prisma.factoryMaintenance.findMany({
+        where,
+        orderBy: { maintenanceDate: 'desc' },
+      });
+
+      return res.json({ success: true, data: records });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// POST /api/maintenance - Record machine maintenance with AUTO Total = Labour + Material
+router.post(
+  '/',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const parsed = maintenanceSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message });
+      }
+
+      const data = parsed.data;
+      const labour = Number(data.labourCost || 0);
+      const material = Number(data.materialCost || 0);
+      const totalAmount = new Prisma.Decimal(labour + material);
+
+      const record = await prisma.factoryMaintenance.create({
+        data: {
+          maintenanceDate: data.maintenanceDate ? new Date(data.maintenanceDate) : new Date(),
+          itemMachine: data.itemMachine,
+          technicianName: data.technicianName,
+          materialUsed: data.materialUsed,
+          labourCost: new Prisma.Decimal(labour),
+          materialCost: new Prisma.Decimal(material),
+          totalAmount,
+          paymentMode: data.paymentMode,
+          photoUrl: data.photoUrl,
+          remarks: data.remarks,
+          createdBy: (req as any).user?.name,
+        },
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: 'मरम्मत रिकॉर्ड दर्ज किया गया',
+        data: record,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// GET /api/maintenance/:id - Get single factory maintenance record
+router.get(
+  '/:id',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const record = await prisma.factoryMaintenance.findUnique({
+        where: { id },
+      });
+      if (!record || record.deletedAt) {
+        return res.status(404).json({ success: false, error: 'Maintenance record not found' });
+      }
+      return res.json({ success: true, data: record });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// PUT /api/maintenance/:id - Update factory maintenance
+router.put(
+  '/:id',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      const b = req.body;
+      const labour = b.labourCost !== undefined ? Number(b.labourCost) : undefined;
+      const mat = b.materialCost !== undefined ? Number(b.materialCost) : undefined;
+
+      const dataToUpdate: any = {
+        ...(b.maintenanceDate ? { maintenanceDate: new Date(b.maintenanceDate) } : {}),
+        ...(b.itemMachine !== undefined ? { itemMachine: b.itemMachine } : {}),
+        ...(b.technicianName !== undefined ? { technicianName: b.technicianName || null } : {}),
+        ...(b.materialUsed !== undefined ? { materialUsed: b.materialUsed || null } : {}),
+        ...(b.paymentMode ? { paymentMode: b.paymentMode } : {}),
+        ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),
+        ...(b.remarks !== undefined ? { remarks: b.remarks || null } : {}),
+      };
+      if (labour !== undefined) dataToUpdate.labourCost = new Prisma.Decimal(labour);
+      if (mat !== undefined) dataToUpdate.materialCost = new Prisma.Decimal(mat);
+      if (labour !== undefined || mat !== undefined) {
+        const existing = await prisma.factoryMaintenance.findUnique({ where: { id } });
+        if (existing) {
+          const l = labour !== undefined ? labour : Number(existing.labourCost);
+          const m = mat !== undefined ? mat : Number(existing.materialCost);
+          dataToUpdate.totalAmount = new Prisma.Decimal(l + m);
+        }
+      }
+
+      const updated = await prisma.factoryMaintenance.update({
+        where: { id },
+        data: dataToUpdate,
+      });
+      return res.json({ success: true, data: updated, message: 'मरम्मत रिकॉर्ड अपडेट किया गया' });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+// DELETE /api/maintenance/:id - Soft delete
+router.delete(
+  '/:id',
+  requireAuth,
+  requirePermission('canAccessFactory'),
+  async (req: Request, res: Response) => {
+    try {
+      const { id } = req.params;
+      await prisma.factoryMaintenance.update({
+        where: { id },
+        data: { deletedAt: new Date() },
+      });
+      return res.json({ success: true, message: 'रिकॉर्ड हटाया गया' });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error.message });
+    }
+  }
+);
+
+export default router;
