@@ -8,9 +8,9 @@ const express_1 = __importDefault(require("express"));
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const router = express_1.default.Router();
-// High-speed In-Memory Cache for Site Dashboard (10 seconds TTL)
+// High-speed In-Memory Cache for Site Dashboard (60 seconds TTL)
 const siteStatsCache = new Map();
-const CACHE_TTL_MS = 10 * 1000;
+const CACHE_TTL_MS = 60 * 1000;
 function invalidateSiteDashboardCache() {
     siteStatsCache.clear();
 }

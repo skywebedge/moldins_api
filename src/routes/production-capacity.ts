@@ -5,6 +5,13 @@ import { calculateProductionCapacity } from '../services/productionCapacity';
 
 const router = express.Router();
 
+let cachedKpis: { data: any; timestamp: number } | null = null;
+const KPIS_CACHE_TTL_MS = 60 * 1000;
+
+export function invalidateCapacityKpisCache() {
+  cachedKpis = null;
+}
+
 // GET /api/production-capacity/calculate
 router.get(
   '/calculate',
@@ -36,6 +43,15 @@ router.get(
   requirePermission('canAccessFactory'),
   async (_req: Request, res: Response) => {
     try {
+      const now = Date.now();
+      if (cachedKpis && now - cachedKpis.timestamp < KPIS_CACHE_TTL_MS) {
+        return res.json({
+          success: true,
+          data: cachedKpis.data,
+          cached: true,
+        });
+      }
+
       const products = await prisma.product.findMany({
         where: { deletedAt: null },
         orderBy: { name: 'asc' },
@@ -102,13 +118,16 @@ router.get(
         });
       }
 
+      const responseData = {
+        products: productRows,
+        totalAlerts,
+        hasRedAlert: totalAlerts > 0,
+      };
+      cachedKpis = { data: responseData, timestamp: Date.now() };
+
       return res.json({
         success: true,
-        data: {
-          products: productRows,
-          totalAlerts,
-          hasRedAlert: totalAlerts > 0,
-        },
+        data: responseData,
       });
     } catch (err: any) {
       console.error('Error fetching capacity dashboard KPIs:', err);

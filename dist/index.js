@@ -55,7 +55,13 @@ app.use((0, helmet_1.default)({
     crossOriginResourcePolicy: { policy: "cross-origin" }
 }));
 app.use((0, cors_1.default)({
-    origin: [CLIENT_URL, 'http://localhost:3000', 'http://127.0.0.1:3000'],
+    origin: [
+        CLIENT_URL,
+        'https://guptajiconstruction.com',
+        'https://www.guptajiconstruction.com',
+        'http://localhost:3000',
+        'http://127.0.0.1:3000',
+    ],
     credentials: true,
 }));
 app.use(express_1.default.json());

@@ -54,7 +54,13 @@ app.use(helmet({
 }));
 app.use(
   cors({
-    origin: [CLIENT_URL, 'http://localhost:3000', 'http://127.0.0.1:3000'],
+    origin: [
+      CLIENT_URL,
+      'https://guptajiconstruction.com',
+      'https://www.guptajiconstruction.com',
+      'http://localhost:3000',
+      'http://127.0.0.1:3000',
+    ],
     credentials: true,
   })
 );

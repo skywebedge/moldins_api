@@ -4,9 +4,9 @@ import { requireAuth, requirePermission } from '../middleware/auth';
 
 const router = express.Router();
 
-// High-speed In-Memory Cache for Site Dashboard (10 seconds TTL)
+// High-speed In-Memory Cache for Site Dashboard (60 seconds TTL)
 const siteStatsCache = new Map<string, { data: any; timestamp: number }>();
-const CACHE_TTL_MS = 10 * 1000;
+const CACHE_TTL_MS = 60 * 1000;
 
 export function invalidateSiteDashboardCache() {
   siteStatsCache.clear();

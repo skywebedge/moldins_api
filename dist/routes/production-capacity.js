@@ -3,11 +3,17 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.invalidateCapacityKpisCache = invalidateCapacityKpisCache;
 const express_1 = __importDefault(require("express"));
 const auth_1 = require("../middleware/auth");
 const prisma_1 = __importDefault(require("../prisma"));
 const productionCapacity_1 = require("../services/productionCapacity");
 const router = express_1.default.Router();
+let cachedKpis = null;
+const KPIS_CACHE_TTL_MS = 60 * 1000;
+function invalidateCapacityKpisCache() {
+    cachedKpis = null;
+}
 // GET /api/production-capacity/calculate
 router.get('/calculate', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
@@ -28,6 +34,14 @@ router.get('/calculate', auth_1.requireAuth, (0, auth_1.requirePermission)('canA
 // GET /api/production-capacity/dashboard-kpis - Multi-product summary for Owner Dashboard
 router.get('/dashboard-kpis', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (_req, res) => {
     try {
+        const now = Date.now();
+        if (cachedKpis && now - cachedKpis.timestamp < KPIS_CACHE_TTL_MS) {
+            return res.json({
+                success: true,
+                data: cachedKpis.data,
+                cached: true,
+            });
+        }
         const products = await prisma_1.default.product.findMany({
             where: { deletedAt: null },
             orderBy: { name: 'asc' },
@@ -86,13 +100,15 @@ router.get('/dashboard-kpis', auth_1.requireAuth, (0, auth_1.requirePermission)(
                 shortageList: cap?.shortageList || [],
             });
         }
+        const responseData = {
+            products: productRows,
+            totalAlerts,
+            hasRedAlert: totalAlerts > 0,
+        };
+        cachedKpis = { data: responseData, timestamp: Date.now() };
         return res.json({
             success: true,
-            data: {
-                products: productRows,
-                totalAlerts,
-                hasRedAlert: totalAlerts > 0,
-            },
+            data: responseData,
         });
     }
     catch (err) {

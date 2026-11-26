@@ -5,9 +5,9 @@ import { requireAuth, requirePermission } from '../middleware/auth';
 
 const router = express.Router();
 
-// High-speed In-Memory Cache for Factory Dashboard (10 seconds TTL)
+// High-speed In-Memory Cache for Factory Dashboard (60 seconds TTL)
 let cachedStats: { data: any; timestamp: number } | null = null;
-const CACHE_TTL_MS = 10 * 1000;
+const CACHE_TTL_MS = 60 * 1000;
 
 export function invalidateFactoryDashboardCache() {
   cachedStats = null;
