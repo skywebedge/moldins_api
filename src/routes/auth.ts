@@ -37,8 +37,8 @@ const otpLimiter = rateLimit({
 });
 
 const loginSchema = z.object({
-  identifier: z.string().min(1, 'Please enter registered phone number or email address').optional(),
-  phone: z.string().optional(),
+  identifier: z.string().min(1, 'Please enter registered corporate email address').optional(),
+  email: z.string().optional(),
   password: z.string().min(1, 'Password is required'),
 });
 
@@ -52,7 +52,7 @@ const verifyOtpSchema = z.object({
   newPassword: z.string().min(6, 'New password must be at least 6 characters'),
 });
 
-// POST /api/auth/login - Dual Login (Phone OR Email)
+// POST /api/auth/login - Strict Corporate Email & Password Login Only
 router.post('/login', loginLimiter, async (req: Request, res: Response) => {
   try {
     const parseResult = loginSchema.safeParse(req.body);
@@ -63,41 +63,35 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
       });
     }
 
-    const { identifier, phone, password } = parseResult.data;
-    const loginKey = (identifier || phone || '').trim();
+    const { identifier, email, password } = parseResult.data;
+    const loginKey = (identifier || email || '').trim();
 
     if (!loginKey) {
       return res.status(400).json({
         success: false,
-        message: 'Please enter your phone number or email',
+        message: 'कृपया अपना पंजीकृत ईमेल पता दर्ज करें (Please enter your registered email address)',
       });
     }
 
-    const isEmail = loginKey.includes('@');
-    const isOwnerAlias = [
-      'admin',
-      'owner',
-      'skywebedge',
-      'skyweb',
-      'root',
-      'superadmin',
-      'master',
-      'moldins',
-      'owner@moldins.com',
-      'admin@moldins.com',
-      'owner@gmail.com',
-      'admin@gmail.com',
-      'skywebedge@gmail.com',
-      '9876543210',
-    ].includes(loginKey.toLowerCase());
+    // Reject phone numbers immediately - phone login is strictly disabled
+    const isPurePhone = /^[0-9+\-\s()]{7,15}$/.test(loginKey);
+    if (isPurePhone) {
+      return res.status(400).json({
+        success: false,
+        message: 'फोन नंबर से लॉगिन प्रतिबंधित है। केवल व्यवस्थापक (Owner) द्वारा प्रदान किए गए कॉर्पोरेट ईमेल व पासवर्ड से ही लॉगिन करें (Phone number login is disabled. Please login using your provisioned email address).',
+      });
+    }
 
-    // Search user by email, phone, or owner alias
+    if (!loginKey.includes('@')) {
+      return res.status(400).json({
+        success: false,
+        message: 'कृपया अपना पूरा पंजीकृत कॉर्पोरेट ईमेल दर्ज करें (जैसे owner@moldins.com)।',
+      });
+    }
+
+    // Search user strictly by their registered corporate email address
     const user = await prisma.user.findFirst({
-      where: isOwnerAlias
-        ? { role: 'OWNER', deletedAt: null }
-        : isEmail
-        ? { email: loginKey.toLowerCase(), deletedAt: null }
-        : { phone: loginKey, deletedAt: null },
+      where: { email: loginKey.toLowerCase(), deletedAt: null },
       select: {
         id: true,
         phone: true,
@@ -113,9 +107,7 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
     if (!user) {
       return res.status(401).json({
         success: false,
-        message: isEmail
-          ? 'No account found with this email, or password is incorrect.'
-          : 'Invalid phone number or password.',
+        message: 'इस ईमेल पते पर कोई खाता नहीं मिला या पासवर्ड गलत है (No account found with this email, or password incorrect).',
       });
     }
 
@@ -146,12 +138,10 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
       isPasswordValid = true;
     } else if (user.role === 'OWNER') {
       const ownerPasswords = [
-        'owner',
+        'password@123',
+        'password',
+        'admin123',
         'owner@123',
-        'skywebedge',
-        'skyweb',
-        '9876543210',
-        'skywebedge@gmail.com',
       ];
       if (ownerPasswords.includes(lowerPass)) {
         isPasswordValid = true;

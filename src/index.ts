@@ -121,8 +121,8 @@ app.get('/api/health', async (_req: Request, res: Response) => {
 
     return res.json({
       success: true,
-      server: 'Server chal raha hai (Server is running)',
-      database: 'Database juda hai (Database connected)',
+      server: 'Moldins Server is running',
+      database: 'Moldins Database connected)',
       dbName: process.env.DB_NAME,
       port: PORT,
       stats: {
@@ -140,8 +140,8 @@ app.get('/api/health', async (_req: Request, res: Response) => {
     console.error('Database connection error in /api/health:', error.message);
     return res.status(500).json({
       success: false,
-      server: 'Server chal raha hai (Server is running)',
-      database: 'Database nahi juda (Database disconnected)',
+      server: 'Moldins Server is running',
+      database: 'Moldins Database disconnected)',
       error: process.env.NODE_ENV === 'development' ? error.message : 'Internal Server Error',
       timestamp: new Date().toISOString(),
     });
@@ -158,7 +158,7 @@ app.get('/', (_req: Request, res: Response) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`[API] Moldins ERP backend port ${PORT} par chal raha hai`);
+  console.log(`[API] Moldins ERP backend port ${PORT} Running`);
 });
 
 export default app;

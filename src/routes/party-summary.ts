@@ -14,6 +14,32 @@ router.get(
     try {
       const { partyId, period } = req.query;
 
+      let dateFilterEntryDate: any = {};
+      let dateFilterDate: any = {};
+
+      if (period && period !== 'ALL') {
+        const now = new Date();
+        let startDate: Date | null = null;
+        let endDate: Date | null = null;
+
+        if (period === 'THIS_MONTH') {
+          startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+          endDate = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+        } else if (period === 'LAST_MONTH') {
+          startDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+          endDate = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+        } else if (period === 'THIS_FY') {
+          const fyStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+          startDate = new Date(fyStartYear, 3, 1);
+          endDate = new Date(fyStartYear + 1, 2, 31, 23, 59, 59, 999);
+        }
+
+        if (startDate && endDate) {
+          dateFilterEntryDate = { entryDate: { gte: startDate, lte: endDate } };
+          dateFilterDate = { date: { gte: startDate, lte: endDate } };
+        }
+      }
+
       // 1. Fetch parties
       const parties = await prisma.party.findMany({
         where: {
@@ -25,12 +51,12 @@ router.get(
 
       // 2. Aggregate inward purchases from MaterialEntry per party
       const materialEntries = await prisma.materialEntry.findMany({
-        where: { deletedAt: null },
+        where: { deletedAt: null, ...dateFilterEntryDate },
       });
 
       // 3. Aggregate outward sales from DeliveryChallan per party
       const deliveryChallans = await prisma.deliveryChallan.findMany({
-        where: { deletedAt: null },
+        where: { deletedAt: null, ...dateFilterDate },
       });
 
       // 4. Aggregate quotations and orders per party
@@ -40,7 +66,7 @@ router.get(
 
       // 5. Aggregate sub-contractor ledger per contractor
       const subContractorLedgers = await prisma.subContractorLedger.findMany({
-        where: { deletedAt: null },
+        where: { deletedAt: null, ...dateFilterDate },
       });
 
       const partySummaryList = parties.map((p) => {
