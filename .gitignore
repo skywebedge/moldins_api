@@ -3,7 +3,6 @@
 .env.*.local
 *.env
 node_modules/
-dist/
 *.log
 uploads/
 .DS_Store
