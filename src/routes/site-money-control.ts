@@ -14,9 +14,9 @@ export interface SiteRedFlagAlert {
   action: string;
 }
 
-// GET /api/site-money-control/audit - Owner Automated Red-Flag Audit Engine for Site Division
+// GET /api/site-money-control or /api/site-money-control/audit - Owner Automated Red-Flag Audit Engine for Site Division
 router.get(
-  '/audit',
+  ['/', '/audit'],
   requireAuth,
   requirePermission('canViewMoneyControl'), // Strictly Owner locked
   async (_req: Request, res: Response) => {

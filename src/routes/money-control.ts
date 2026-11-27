@@ -18,9 +18,9 @@ export interface RedFlagAlert {
   actionHi?: string;
 }
 
-// GET /api/money-control/audit - Owner Automated Red-Flag Audit Engine
+// GET /api/money-control or /api/money-control/audit - Owner Automated Red-Flag Audit Engine
 router.get(
-  '/audit',
+  ['/', '/audit'],
   requireAuth,
   requirePermission('canViewMoneyControl'), // Owner only
   async (_req: Request, res: Response) => {

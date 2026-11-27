@@ -7,8 +7,8 @@ const express_1 = __importDefault(require("express"));
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const router = express_1.default.Router();
-// GET /api/site-money-control/audit - Owner Automated Red-Flag Audit Engine for Site Division
-router.get('/audit', auth_1.requireAuth, (0, auth_1.requirePermission)('canViewMoneyControl'), // Strictly Owner locked
+// GET /api/site-money-control or /api/site-money-control/audit - Owner Automated Red-Flag Audit Engine for Site Division
+router.get(['/', '/audit'], auth_1.requireAuth, (0, auth_1.requirePermission)('canViewMoneyControl'), // Strictly Owner locked
 async (_req, res) => {
     try {
         const redFlags = [];
