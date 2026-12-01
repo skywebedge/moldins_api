@@ -274,12 +274,15 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
             where: { id },
             data: {
                 ...(b.expenseDate ? { expenseDate: new Date(b.expenseDate) } : {}),
-                ...(b.category ? { category: b.category } : {}),
-                ...(b.description !== undefined ? { description: b.description } : {}),
+                ...(b.expenseHead !== undefined ? { expenseHead: b.expenseHead } : {}),
                 ...(b.amount !== undefined ? { amount: new client_1.Prisma.Decimal(b.amount) } : {}),
                 ...(b.paymentMode ? { paymentMode: b.paymentMode } : {}),
                 ...(b.paidBy !== undefined ? { paidBy: b.paidBy } : {}),
-                ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),
+                ...(b.receiptPhotoUrl !== undefined
+                    ? { receiptPhotoUrl: b.receiptPhotoUrl || null }
+                    : b.photoUrl !== undefined
+                        ? { receiptPhotoUrl: b.photoUrl || null }
+                        : {}),
                 ...(b.remarks !== undefined ? { remarks: b.remarks || null } : {}),
             },
         });
