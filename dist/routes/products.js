@@ -14,9 +14,9 @@ const factory_dashboard_1 = require("./factory-dashboard");
 const production_capacity_1 = require("./production-capacity");
 const router = express_1.default.Router();
 const productSchema = zod_1.z.object({
-    name: zod_1.z.string().min(2, 'Product ka naam kam se kam 2 akshar ka hona chahiye'),
+    name: zod_1.z.string().min(2, 'Product name must be at least 2 characters.'),
     code: zod_1.z.string().optional().nullable(),
-    type: zod_1.z.string().min(1, 'Product Type likhna zaroori hai (e.g. Tile, Paver, Block, Kerbstone)'),
+    type: zod_1.z.string().min(1, 'Product type is required.'),
     designName: zod_1.z.string().optional().nullable(),
     colour: zod_1.z.string().optional().nullable(),
     size: zod_1.z.string().optional().nullable(),
@@ -24,7 +24,7 @@ const productSchema = zod_1.z.object({
     width: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
     height: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
     thickness: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
-    grade: zod_1.z.string().min(1, 'Concrete Grade likhna zaroori hai (e.g. M30, M40, M25)'),
+    grade: zod_1.z.string().min(1, 'Concrete grade is required.'),
     unit: zod_1.z.string().default('nos'),
     sellingPrice: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     minStock: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
@@ -88,7 +88,7 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
     }
     catch (error) {
         console.error('Error fetching products:', error);
-        return res.status(500).json({ success: false, message: 'Products load nahi ho paye' });
+        return res.status(500).json({ success: false, message: 'Failed to load products.' });
     }
 });
 // GET /api/products/:id - Single product details
@@ -104,7 +104,7 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
             },
         });
         if (!product || product.deletedAt) {
-            return res.status(404).json({ success: false, message: 'उत्पाद नहीं मिला (Product not found)' });
+            return res.status(404).json({ success: false, message: 'Product not found.' });
         }
         const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)([product.id]);
         const effectiveGrade = gradeMap.get(product.id) || product.grade;
@@ -122,7 +122,7 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
     }
     catch (error) {
         console.error('Error fetching product:', error);
-        return res.status(500).json({ success: false, message: 'Product load nahi ho paya' });
+        return res.status(500).json({ success: false, message: 'Failed to load product.' });
     }
 });
 // POST /api/products - Create product (Owner or Factory Manager)
@@ -132,7 +132,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
         if (!parsed.success) {
             return res.status(400).json({
                 success: false,
-                message: parsed.error.errors[0]?.message || 'Data sahi nahi hai',
+                message: parsed.error.errors[0]?.message || 'Invalid product details.',
                 errors: parsed.error.errors,
             });
         }
@@ -185,18 +185,18 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
         return res.status(201).json({
             success: true,
             data: product,
-            message: 'Product safaltapoorvak jod diya gaya (Product created successfully)',
+            message: 'Product saved.',
         });
     }
     catch (error) {
         if (error instanceof client_1.Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
             return res.status(400).json({
                 success: false,
-                message: 'इस कोड (Product Code) का उत्पाद पहले से मौजूद है। (Product with this code already exists)',
+                message: 'Product code already exists.',
             });
         }
         console.error('Error creating product:', error);
-        return res.status(500).json({ success: false, message: 'Product save nahi ho paya: ' + error.message });
+        return res.status(500).json({ success: false, message: 'Failed to save product.' });
     }
 });
 // PUT /api/products/:id - Update product (Owner or Factory Manager)
@@ -206,13 +206,13 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRol
             where: { id: req.params.id, deletedAt: null },
         });
         if (!existing) {
-            return res.status(404).json({ success: false, message: 'Product nahi mila' });
+            return res.status(404).json({ success: false, message: 'Product not found.' });
         }
         const parsed = productSchema.partial().safeParse(req.body);
         if (!parsed.success) {
             return res.status(400).json({
                 success: false,
-                message: parsed.error.errors[0]?.message || 'Data sahi nahi hai',
+                message: parsed.error.errors[0]?.message || 'Invalid product details.',
                 errors: parsed.error.errors,
             });
         }
@@ -258,12 +258,12 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRol
         return res.json({
             success: true,
             data: updated,
-            message: 'Product update ho gaya (Product updated successfully)',
+            message: 'Product updated.',
         });
     }
     catch (error) {
         console.error('Error updating product:', error);
-        return res.status(500).json({ success: false, message: 'Product update nahi ho paya' });
+        return res.status(500).json({ success: false, message: 'Failed to update product.' });
     }
 });
 // PATCH /api/products/:id/weight - Update product weight independently
@@ -304,7 +304,7 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.User
             where: { id: req.params.id },
         });
         if (!existing || existing.deletedAt) {
-            return res.status(404).json({ success: false, message: 'उत्पाद नहीं मिला (Product not found)' });
+            return res.status(404).json({ success: false, message: 'Product not found.' });
         }
         await prisma_1.default.product.update({
             where: { id: req.params.id },
@@ -327,12 +327,12 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.User
         (0, production_capacity_1.invalidateCapacityKpisCache)();
         return res.json({
             success: true,
-            message: 'Product hata diya gaya (Product deleted successfully)',
+            message: 'Product deleted.',
         });
     }
     catch (error) {
         console.error('Error deleting product:', error);
-        return res.status(500).json({ success: false, message: 'Product hataya nahi ja saka' });
+        return res.status(500).json({ success: false, message: 'Failed to delete product.' });
     }
 });
 exports.default = router;

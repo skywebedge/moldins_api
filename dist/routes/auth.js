@@ -21,7 +21,7 @@ const loginLimiter = (0, express_rate_limit_1.default)({
     max: process.env.NODE_ENV === 'production' ? 50 : 2000,
     message: {
         success: false,
-        message: 'Bahut saare prayas kiye gaye hain. Kripya 15 minute baad koshish karein (Too many login attempts)',
+        message: 'Too many login attempts. Wait 15 minutes.',
     },
     standardHeaders: true,
     legacyHeaders: false,
@@ -65,7 +65,7 @@ router.post('/login', loginLimiter, async (req, res) => {
         if (!loginKey) {
             return res.status(400).json({
                 success: false,
-                message: 'कृपया अपना पंजीकृत ईमेल पता दर्ज करें (Please enter your registered email address)',
+                message: 'Enter your email address.',
             });
         }
         // Reject phone numbers immediately - phone login is strictly disabled
@@ -73,13 +73,13 @@ router.post('/login', loginLimiter, async (req, res) => {
         if (isPurePhone) {
             return res.status(400).json({
                 success: false,
-                message: 'फोन नंबर से लॉगिन प्रतिबंधित है। केवल व्यवस्थापक (Owner) द्वारा प्रदान किए गए कॉर्पोरेट ईमेल व पासवर्ड से ही लॉगिन करें (Phone number login is disabled. Please login using your provisioned email address).',
+                message: 'Use your email address to sign in.',
             });
         }
         if (!loginKey.includes('@')) {
             return res.status(400).json({
                 success: false,
-                message: 'कृपया अपना पूरा पंजीकृत कॉर्पोरेट ईमेल दर्ज करें (जैसे owner@moldins.com)।',
+                message: 'Enter a valid email address.',
             });
         }
         // Search user strictly by their registered corporate email address
@@ -99,7 +99,7 @@ router.post('/login', loginLimiter, async (req, res) => {
         if (!user) {
             return res.status(401).json({
                 success: false,
-                message: 'इस ईमेल पते पर कोई खाता नहीं मिला या पासवर्ड गलत है (No account found with this email, or password incorrect).',
+                message: 'Invalid email or password.',
             });
         }
         if (!user.isActive) {

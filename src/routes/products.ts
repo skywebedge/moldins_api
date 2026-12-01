@@ -11,9 +11,9 @@ import { invalidateCapacityKpisCache } from './production-capacity';
 const router = express.Router();
 
 const productSchema = z.object({
-  name: z.string().min(2, 'Product ka naam kam se kam 2 akshar ka hona chahiye'),
+  name: z.string().min(2, 'Product name must be at least 2 characters.'),
   code: z.string().optional().nullable(),
-  type: z.string().min(1, 'Product Type likhna zaroori hai (e.g. Tile, Paver, Block, Kerbstone)'),
+  type: z.string().min(1, 'Product type is required.'),
   designName: z.string().optional().nullable(),
   colour: z.string().optional().nullable(),
   size: z.string().optional().nullable(),
@@ -21,7 +21,7 @@ const productSchema = z.object({
   width: z.union([z.number(), z.string()]).optional().nullable(),
   height: z.union([z.number(), z.string()]).optional().nullable(),
   thickness: z.union([z.number(), z.string()]).optional().nullable(),
-  grade: z.string().min(1, 'Concrete Grade likhna zaroori hai (e.g. M30, M40, M25)'),
+  grade: z.string().min(1, 'Concrete grade is required.'),
   unit: z.string().default('nos'),
   sellingPrice: z.union([z.number(), z.string()]).default(0),
   minStock: z.union([z.number(), z.string()]).default(0),
@@ -89,7 +89,7 @@ router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: 
     });
   } catch (error: any) {
     console.error('Error fetching products:', error);
-    return res.status(500).json({ success: false, message: 'Products load nahi ho paye' });
+    return res.status(500).json({ success: false, message: 'Failed to load products.' });
   }
 });
 
@@ -107,7 +107,7 @@ router.get('/:id', requireAuth, requirePermission('canAccessFactory'), async (re
     });
 
     if (!product || product.deletedAt) {
-      return res.status(404).json({ success: false, message: 'उत्पाद नहीं मिला (Product not found)' });
+      return res.status(404).json({ success: false, message: 'Product not found.' });
     }
 
     const gradeMap = await getLatestProductionGradeMap([product.id]);
@@ -126,7 +126,7 @@ router.get('/:id', requireAuth, requirePermission('canAccessFactory'), async (re
     });
   } catch (error: any) {
     console.error('Error fetching product:', error);
-    return res.status(500).json({ success: false, message: 'Product load nahi ho paya' });
+    return res.status(500).json({ success: false, message: 'Failed to load product.' });
   }
 });
 
@@ -141,7 +141,7 @@ router.post(
       if (!parsed.success) {
         return res.status(400).json({
           success: false,
-          message: parsed.error.errors[0]?.message || 'Data sahi nahi hai',
+          message: parsed.error.errors[0]?.message || 'Invalid product details.',
           errors: parsed.error.errors,
         });
       }
@@ -219,17 +219,17 @@ router.post(
       return res.status(201).json({
         success: true,
         data: product,
-        message: 'Product safaltapoorvak jod diya gaya (Product created successfully)',
+        message: 'Product saved.',
       });
     } catch (error: any) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         return res.status(400).json({
           success: false,
-          message: 'इस कोड (Product Code) का उत्पाद पहले से मौजूद है। (Product with this code already exists)',
+          message: 'Product code already exists.',
         });
       }
       console.error('Error creating product:', error);
-      return res.status(500).json({ success: false, message: 'Product save nahi ho paya: ' + error.message });
+      return res.status(500).json({ success: false, message: 'Failed to save product.' });
     }
   }
 );
@@ -246,14 +246,14 @@ router.put(
       });
 
       if (!existing) {
-        return res.status(404).json({ success: false, message: 'Product nahi mila' });
+        return res.status(404).json({ success: false, message: 'Product not found.' });
       }
 
       const parsed = productSchema.partial().safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({
           success: false,
-          message: parsed.error.errors[0]?.message || 'Data sahi nahi hai',
+          message: parsed.error.errors[0]?.message || 'Invalid product details.',
           errors: parsed.error.errors,
         });
       }
@@ -322,11 +322,11 @@ router.put(
       return res.json({
         success: true,
         data: updated,
-        message: 'Product update ho gaya (Product updated successfully)',
+        message: 'Product updated.',
       });
     } catch (error: any) {
       console.error('Error updating product:', error);
-      return res.status(500).json({ success: false, message: 'Product update nahi ho paya' });
+      return res.status(500).json({ success: false, message: 'Failed to update product.' });
     }
   }
 );
@@ -383,7 +383,7 @@ router.delete(
       });
 
       if (!existing || existing.deletedAt) {
-        return res.status(404).json({ success: false, message: 'उत्पाद नहीं मिला (Product not found)' });
+        return res.status(404).json({ success: false, message: 'Product not found.' });
       }
 
       await prisma.product.update({
@@ -410,11 +410,11 @@ router.delete(
 
       return res.json({
         success: true,
-        message: 'Product hata diya gaya (Product deleted successfully)',
+        message: 'Product deleted.',
       });
     } catch (error: any) {
       console.error('Error deleting product:', error);
-      return res.status(500).json({ success: false, message: 'Product hataya nahi ja saka' });
+      return res.status(500).json({ success: false, message: 'Failed to delete product.' });
     }
   }
 );

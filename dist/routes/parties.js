@@ -11,7 +11,7 @@ const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const partySchema = zod_1.z.object({
-    name: zod_1.z.string().min(2, 'पार्टी का नाम कम से कम 2 अक्षरों का हो'),
+    name: zod_1.z.string().min(2, 'Party name must be at least 2 characters.'),
     nameHindi: zod_1.z.string().optional().nullable(),
     type: zod_1.z.nativeEnum(client_1.PartyType).default(client_1.PartyType.CLIENT),
     phone: zod_1.z.string().optional().nullable(),
@@ -75,7 +75,7 @@ router.get('/', auth_1.requireAuth, async (req, res) => {
     }
     catch (error) {
         console.error('Error fetching parties:', error);
-        return res.status(500).json({ success: false, message: 'पार्टी सूची लोड नहीं हो सकी' });
+        return res.status(500).json({ success: false, message: 'Failed to load parties.' });
     }
 });
 // GET /api/parties/:id - Single party details
@@ -92,13 +92,13 @@ router.get('/:id', auth_1.requireAuth, async (req, res) => {
             },
         });
         if (!party) {
-            return res.status(404).json({ success: false, message: 'पार्टी नहीं मिली' });
+            return res.status(404).json({ success: false, message: 'Party not found.' });
         }
         return res.json({ success: true, data: party });
     }
     catch (error) {
         console.error('Error fetching party:', error);
-        return res.status(500).json({ success: false, message: 'पार्टी लोड नहीं हो सकी' });
+        return res.status(500).json({ success: false, message: 'Failed to load party.' });
     }
 });
 // POST /api/parties - Create party
@@ -108,7 +108,7 @@ router.post('/', auth_1.requireAuth, async (req, res) => {
         if (!parsed.success) {
             return res.status(400).json({
                 success: false,
-                message: parsed.error.errors[0]?.message || 'गलत जानकारी दर्ज की गई है',
+                message: parsed.error.errors[0]?.message || 'Invalid party details.',
                 errors: parsed.error.errors,
             });
         }
@@ -145,12 +145,12 @@ router.post('/', auth_1.requireAuth, async (req, res) => {
         return res.status(201).json({
             success: true,
             data: party,
-            message: 'पार्टी सफलतापूर्वक जोड़ी गई (Party created successfully)',
+            message: 'Party saved.',
         });
     }
     catch (error) {
         console.error('Error creating party:', error);
-        return res.status(500).json({ success: false, message: 'पार्टी सुरक्षित नहीं हो पाई: ' + error.message });
+        return res.status(500).json({ success: false, message: 'Failed to save party.' });
     }
 });
 // PUT /api/parties/:id - Update party
@@ -160,13 +160,13 @@ router.put('/:id', auth_1.requireAuth, async (req, res) => {
             where: { id: req.params.id, deletedAt: null },
         });
         if (!existing) {
-            return res.status(404).json({ success: false, message: 'पार्टी नहीं मिली' });
+            return res.status(404).json({ success: false, message: 'Party not found.' });
         }
         const parsed = partySchema.partial().safeParse(req.body);
         if (!parsed.success) {
             return res.status(400).json({
                 success: false,
-                message: parsed.error.errors[0]?.message || 'गलत जानकारी दर्ज की गई है',
+                message: parsed.error.errors[0]?.message || 'Invalid party details.',
             });
         }
         const { name, nameHindi, type, phone, email, address, gstin, pan, openingBalance, creditLimit, } = parsed.data;
@@ -202,12 +202,12 @@ router.put('/:id', auth_1.requireAuth, async (req, res) => {
         return res.json({
             success: true,
             data: updated,
-            message: 'पार्टी अपडेट हो गई (Party updated successfully)',
+            message: 'Party updated.',
         });
     }
     catch (error) {
         console.error('Error updating party:', error);
-        return res.status(500).json({ success: false, message: 'पार्टी अपडेट नहीं हो सकी' });
+        return res.status(500).json({ success: false, message: 'Failed to update party.' });
     }
 });
 // DELETE /api/parties/:id - Soft delete
@@ -217,7 +217,7 @@ router.delete('/:id', auth_1.requireAuth, async (req, res) => {
             where: { id: req.params.id, deletedAt: null },
         });
         if (!existing) {
-            return res.status(404).json({ success: false, message: 'पार्टी नहीं मिली' });
+            return res.status(404).json({ success: false, message: 'Party not found.' });
         }
         await prisma_1.default.party.update({
             where: { id: req.params.id },
@@ -238,12 +238,12 @@ router.delete('/:id', auth_1.requireAuth, async (req, res) => {
         });
         return res.json({
             success: true,
-            message: 'पार्टी हटा दी गई (Party deleted successfully)',
+            message: 'Party deleted.',
         });
     }
     catch (error) {
         console.error('Error deleting party:', error);
-        return res.status(500).json({ success: false, message: 'पार्टी हटाई नहीं जा सकी' });
+        return res.status(500).json({ success: false, message: 'Failed to delete party.' });
     }
 });
 exports.default = router;

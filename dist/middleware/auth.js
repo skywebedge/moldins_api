@@ -31,7 +31,7 @@ async function requireAuth(req, res, next) {
         if (!token) {
             return res.status(401).json({
                 success: false,
-                message: 'Kripya login karein (Please login to continue)',
+                message: 'Please sign in.',
                 code: 'UNAUTHORIZED',
             });
         }
@@ -62,7 +62,7 @@ async function requireAuth(req, res, next) {
             userAuthCache.delete(decoded.userId);
             return res.status(401).json({
                 success: false,
-                message: 'User account inactive hai ya band kar diya gaya hai (Account inactive)',
+                message: 'Account inactive.',
                 code: 'ACCOUNT_INACTIVE',
             });
         }
@@ -89,7 +89,7 @@ async function requireAuth(req, res, next) {
     catch (error) {
         return res.status(401).json({
             success: false,
-            message: 'Session expire ho gaya hai, kripya fir se login karein (Session expired)',
+            message: 'Session expired. Please sign in.',
             code: 'TOKEN_INVALID',
         });
     }
@@ -100,13 +100,13 @@ function requireRole(...roles) {
         if (!req.user) {
             return res.status(401).json({
                 success: false,
-                message: 'Kripya login karein (Please login)',
+                message: 'Please sign in.',
             });
         }
         if (!flatRoles.includes(req.user.role)) {
             return res.status(403).json({
                 success: false,
-                message: 'Aapke paas is page ya kaam ki anumati nahi hai (Access Denied)',
+                message: 'Access denied.',
                 code: 'FORBIDDEN',
             });
         }
@@ -118,13 +118,13 @@ function requirePermission(permissionKey) {
         if (!req.user) {
             return res.status(401).json({
                 success: false,
-                message: 'Kripya login karein (Please login)',
+                message: 'Please sign in.',
             });
         }
         if (!req.user.permissions[permissionKey]) {
             return res.status(403).json({
                 success: false,
-                message: 'Aapke paas is action ki anumati nahi hai (Permission Denied)',
+                message: 'Permission denied.',
                 code: 'FORBIDDEN',
             });
         }

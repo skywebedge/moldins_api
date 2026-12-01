@@ -13,6 +13,7 @@ const path_1 = __importDefault(require("path"));
 const zlib_1 = __importDefault(require("zlib"));
 const prisma_1 = __importDefault(require("./prisma"));
 const db_1 = __importDefault(require("./db"));
+const ensureSchema_1 = require("./utils/ensureSchema");
 // Process-level error handling: Log errors without killing the server
 process.on('unhandledRejection', (reason, promise) => {
     console.error('[Process] Unhandled Promise Rejection at:', promise, 'reason:', reason);
@@ -161,12 +162,31 @@ app.use((req, res, next) => {
     });
     next();
 });
+// Ensure missing columns/tables are patched automatically at startup before API queries run
+const schemaReadyPromise = (0, ensureSchema_1.ensureSchema)();
+app.use('/api', async (req, _res, next) => {
+    if (req.path !== '/health') {
+        await schemaReadyPromise;
+    }
+    next();
+});
 // Response normalization middleware: guarantees every error response has { success: false, message: ... }
+// and prevents raw Prisma/SQL internals from leaking to end-user toast alerts
 app.use((_req, res, next) => {
     const originalJson = res.json.bind(res);
     res.json = (body) => {
-        if (body && typeof body === 'object') {
-            if (body.success === false && !body.message) {
+        if (body && typeof body === 'object' && body.success === false) {
+            const rawMsg = String(body.message || body.error || '');
+            const isRawDbError = rawMsg.includes('prisma.') ||
+                rawMsg.includes('PrismaClient') ||
+                rawMsg.includes('does not exist in the current database') ||
+                rawMsg.includes('Unknown column');
+            if (isRawDbError) {
+                body.message = 'Server database error occurred. Please retry in a moment.';
+                if (body.error)
+                    delete body.error;
+            }
+            else if (!body.message) {
                 body.message = body.error || 'Request failed';
             }
         }
