@@ -293,12 +293,11 @@ app.use((err, req, res, _next) => {
         error: process.env.NODE_ENV === 'development' ? err.stack : undefined,
     });
 });
-let server = null;
-if (require.main === module) {
-    server = app.listen(PORT, () => {
-        console.log(`[API] Moldins ERP backend running on port ${PORT}`);
-    });
-}
+// Always call listen() - Hostinger Node.js hosting does not support the
+// `require.main === module` guard, so the server must start unconditionally.
+const server = app.listen(PORT, () => {
+    console.log(`[API] Moldins ERP backend running on port ${PORT}`);
+});
 // Graceful shutdown handling
 const gracefulShutdown = async () => {
     console.log('[API] Gracefully shutting down...');
