@@ -13,6 +13,15 @@ const productGradeSync_1 = require("../utils/productGradeSync");
 const factory_dashboard_1 = require("./factory-dashboard");
 const production_capacity_1 = require("./production-capacity");
 const router = express_1.default.Router();
+function toDecimalOrNull(val) {
+    if (val === undefined || val === null || val === '')
+        return null;
+    const num = Number(val);
+    return Number.isFinite(num) ? new client_1.Prisma.Decimal(num) : null;
+}
+function toDecimalOrZero(val) {
+    return toDecimalOrNull(val) ?? new client_1.Prisma.Decimal(0);
+}
 const productSchema = zod_1.z.object({
     name: zod_1.z.string().min(2, 'Product name must be at least 2 characters.'),
     code: zod_1.z.string().optional().nullable(),
@@ -153,15 +162,15 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
                 designName: designName || null,
                 colour: colour || null,
                 size: computedSize,
-                length: length ? new client_1.Prisma.Decimal(length) : null,
-                width: width ? new client_1.Prisma.Decimal(width) : null,
-                height: height ? new client_1.Prisma.Decimal(height) : null,
-                thickness: thickness ? new client_1.Prisma.Decimal(thickness) : null,
+                length: toDecimalOrNull(length),
+                width: toDecimalOrNull(width),
+                height: toDecimalOrNull(height),
+                thickness: toDecimalOrNull(thickness),
                 grade,
                 unit: unit || 'nos',
-                sellingPrice: new client_1.Prisma.Decimal(sellingPrice || 0),
-                minStock: new client_1.Prisma.Decimal(minStock || 0),
-                weightKg: weightKg ? new client_1.Prisma.Decimal(weightKg) : new client_1.Prisma.Decimal(0),
+                sellingPrice: toDecimalOrZero(sellingPrice),
+                minStock: toDecimalOrZero(minStock),
+                weightKg: toDecimalOrZero(weightKg),
                 isFactoryProduct: Boolean(isFactoryProduct),
                 imageUrl: imageUrl || null,
                 createdBy: req.user?.id,
@@ -226,15 +235,15 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRol
                 ...(designName !== undefined ? { designName: designName || null } : {}),
                 ...(colour !== undefined ? { colour: colour || null } : {}),
                 ...(size !== undefined ? { size } : {}),
-                ...(length !== undefined ? { length: length ? new client_1.Prisma.Decimal(length) : null } : {}),
-                ...(width !== undefined ? { width: width ? new client_1.Prisma.Decimal(width) : null } : {}),
-                ...(height !== undefined ? { height: height ? new client_1.Prisma.Decimal(height) : null } : {}),
-                ...(thickness !== undefined ? { thickness: thickness ? new client_1.Prisma.Decimal(thickness) : null } : {}),
+                ...(length !== undefined ? { length: toDecimalOrNull(length) } : {}),
+                ...(width !== undefined ? { width: toDecimalOrNull(width) } : {}),
+                ...(height !== undefined ? { height: toDecimalOrNull(height) } : {}),
+                ...(thickness !== undefined ? { thickness: toDecimalOrNull(thickness) } : {}),
                 ...(grade !== undefined ? { grade } : {}),
                 ...(unit !== undefined ? { unit } : {}),
-                ...(sellingPrice !== undefined ? { sellingPrice: new client_1.Prisma.Decimal(sellingPrice) } : {}),
-                ...(minStock !== undefined ? { minStock: new client_1.Prisma.Decimal(minStock) } : {}),
-                ...(weightKg !== undefined ? { weightKg: weightKg ? new client_1.Prisma.Decimal(weightKg) : new client_1.Prisma.Decimal(0) } : {}),
+                ...(sellingPrice !== undefined ? { sellingPrice: toDecimalOrZero(sellingPrice) } : {}),
+                ...(minStock !== undefined ? { minStock: toDecimalOrZero(minStock) } : {}),
+                ...(weightKg !== undefined ? { weightKg: toDecimalOrZero(weightKg) } : {}),
                 ...(isFactoryProduct !== undefined ? { isFactoryProduct: Boolean(isFactoryProduct) } : {}),
                 ...(imageUrl !== undefined ? { imageUrl: imageUrl || null } : {}),
             },
@@ -262,6 +271,12 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRol
         });
     }
     catch (error) {
+        if (error instanceof client_1.Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+            return res.status(400).json({
+                success: false,
+                message: 'Product code already exists.',
+            });
+        }
         console.error('Error updating product:', error);
         return res.status(500).json({ success: false, message: 'Failed to update product.' });
     }

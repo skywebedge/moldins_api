@@ -10,6 +10,16 @@ import { invalidateCapacityKpisCache } from './production-capacity';
 
 const router = express.Router();
 
+function toDecimalOrNull(val: unknown): Prisma.Decimal | null {
+  if (val === undefined || val === null || val === '') return null;
+  const num = Number(val);
+  return Number.isFinite(num) ? new Prisma.Decimal(num) : null;
+}
+
+function toDecimalOrZero(val: unknown): Prisma.Decimal {
+  return toDecimalOrNull(val) ?? new Prisma.Decimal(0);
+}
+
 const productSchema = z.object({
   name: z.string().min(2, 'Product name must be at least 2 characters.'),
   code: z.string().optional().nullable(),
@@ -184,15 +194,15 @@ router.post(
           designName: designName || null,
           colour: colour || null,
           size: computedSize,
-          length: length ? new Prisma.Decimal(length) : null,
-          width: width ? new Prisma.Decimal(width) : null,
-          height: height ? new Prisma.Decimal(height) : null,
-          thickness: thickness ? new Prisma.Decimal(thickness) : null,
+          length: toDecimalOrNull(length),
+          width: toDecimalOrNull(width),
+          height: toDecimalOrNull(height),
+          thickness: toDecimalOrNull(thickness),
           grade,
           unit: unit || 'nos',
-          sellingPrice: new Prisma.Decimal(sellingPrice || 0),
-          minStock: new Prisma.Decimal(minStock || 0),
-          weightKg: weightKg ? new Prisma.Decimal(weightKg) : new Prisma.Decimal(0),
+          sellingPrice: toDecimalOrZero(sellingPrice),
+          minStock: toDecimalOrZero(minStock),
+          weightKg: toDecimalOrZero(weightKg),
           isFactoryProduct: Boolean(isFactoryProduct),
           imageUrl: imageUrl || null,
           createdBy: req.user?.id,
@@ -287,15 +297,15 @@ router.put(
           ...(designName !== undefined ? { designName: designName || null } : {}),
           ...(colour !== undefined ? { colour: colour || null } : {}),
           ...(size !== undefined ? { size } : {}),
-          ...(length !== undefined ? { length: length ? new Prisma.Decimal(length) : null } : {}),
-          ...(width !== undefined ? { width: width ? new Prisma.Decimal(width) : null } : {}),
-          ...(height !== undefined ? { height: height ? new Prisma.Decimal(height) : null } : {}),
-          ...(thickness !== undefined ? { thickness: thickness ? new Prisma.Decimal(thickness) : null } : {}),
+          ...(length !== undefined ? { length: toDecimalOrNull(length) } : {}),
+          ...(width !== undefined ? { width: toDecimalOrNull(width) } : {}),
+          ...(height !== undefined ? { height: toDecimalOrNull(height) } : {}),
+          ...(thickness !== undefined ? { thickness: toDecimalOrNull(thickness) } : {}),
           ...(grade !== undefined ? { grade } : {}),
           ...(unit !== undefined ? { unit } : {}),
-          ...(sellingPrice !== undefined ? { sellingPrice: new Prisma.Decimal(sellingPrice) } : {}),
-          ...(minStock !== undefined ? { minStock: new Prisma.Decimal(minStock) } : {}),
-          ...(weightKg !== undefined ? { weightKg: weightKg ? new Prisma.Decimal(weightKg) : new Prisma.Decimal(0) } : {}),
+          ...(sellingPrice !== undefined ? { sellingPrice: toDecimalOrZero(sellingPrice) } : {}),
+          ...(minStock !== undefined ? { minStock: toDecimalOrZero(minStock) } : {}),
+          ...(weightKg !== undefined ? { weightKg: toDecimalOrZero(weightKg) } : {}),
           ...(isFactoryProduct !== undefined ? { isFactoryProduct: Boolean(isFactoryProduct) } : {}),
           ...(imageUrl !== undefined ? { imageUrl: imageUrl || null } : {}),
         },
@@ -325,6 +335,12 @@ router.put(
         message: 'Product updated.',
       });
     } catch (error: any) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        return res.status(400).json({
+          success: false,
+          message: 'Product code already exists.',
+        });
+      }
       console.error('Error updating product:', error);
       return res.status(500).json({ success: false, message: 'Failed to update product.' });
     }
