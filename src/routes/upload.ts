@@ -7,8 +7,8 @@ import prisma from '../prisma';
 
 const router = express.Router();
 
-// Ensure uploads folder exists
-const uploadsDir = path.join(process.cwd(), 'uploads');
+// Ensure uploads folder always lives inside the API root (works from src/ or dist/)
+export const uploadsDir = path.resolve(__dirname, '../../uploads');
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
@@ -33,6 +33,9 @@ const ALLOWED_EXTENSIONS = new Set([
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
+    if (!fs.existsSync(uploadsDir)) {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+    }
     cb(null, uploadsDir);
   },
   filename: (_req, file, cb) => {
@@ -160,7 +163,7 @@ router.post('/', requireAuth, (req: Request, res: Response) => {
         })
       );
 
-      // Backwards-compatible response for single file callers
+      // Backwards-compatible response for both json.url and json.data.fileUrl callers
       const primary = savedFiles[0];
       return res.json({
         success: true,
@@ -169,6 +172,10 @@ router.post('/', requireAuth, (req: Request, res: Response) => {
         filename: primary.filename,
         originalName: primary.originalName,
         size: primary.size,
+        data: {
+          ...primary,
+          fileUrl: primary.url,
+        },
         files: savedFiles,
         count: savedFiles.length,
       });

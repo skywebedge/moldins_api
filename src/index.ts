@@ -23,7 +23,7 @@ process.on('uncaughtException', (error: Error) => {
 // Import route modules
 import authRouter from './routes/auth';
 import usersRouter from './routes/users';
-import uploadRouter from './routes/upload';
+import uploadRouter, { uploadsDir } from './routes/upload';
 import productsRouter from './routes/products';
 import rawMaterialsRouter from './routes/raw-materials';
 import recipesRouter from './routes/recipes';
@@ -213,7 +213,7 @@ app.use((_req, res, next) => {
 });
 
 // Serve static uploads
-app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
+app.use('/uploads', express.static(uploadsDir));
 
 // Health check endpoint verifying MySQL2 pool and Prisma connectivity
 app.get('/api/health', async (_req: Request, res: Response) => {

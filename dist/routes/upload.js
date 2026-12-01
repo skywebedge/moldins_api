@@ -3,6 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.uploadsDir = void 0;
 const express_1 = __importDefault(require("express"));
 const multer_1 = __importDefault(require("multer"));
 const path_1 = __importDefault(require("path"));
@@ -10,10 +11,10 @@ const fs_1 = __importDefault(require("fs"));
 const auth_1 = require("../middleware/auth");
 const prisma_1 = __importDefault(require("../prisma"));
 const router = express_1.default.Router();
-// Ensure uploads folder exists
-const uploadsDir = path_1.default.join(process.cwd(), 'uploads');
-if (!fs_1.default.existsSync(uploadsDir)) {
-    fs_1.default.mkdirSync(uploadsDir, { recursive: true });
+// Ensure uploads folder always lives inside the API root (works from src/ or dist/)
+exports.uploadsDir = path_1.default.resolve(__dirname, '../../uploads');
+if (!fs_1.default.existsSync(exports.uploadsDir)) {
+    fs_1.default.mkdirSync(exports.uploadsDir, { recursive: true });
 }
 // Disallowed dangerous executable extensions
 const DANGEROUS_EXTENSIONS = new Set([
@@ -33,7 +34,10 @@ const ALLOWED_EXTENSIONS = new Set([
 ]);
 const storage = multer_1.default.diskStorage({
     destination: (_req, _file, cb) => {
-        cb(null, uploadsDir);
+        if (!fs_1.default.existsSync(exports.uploadsDir)) {
+            fs_1.default.mkdirSync(exports.uploadsDir, { recursive: true });
+        }
+        cb(null, exports.uploadsDir);
     },
     filename: (_req, file, cb) => {
         const rawExt = path_1.default.extname(file.originalname).toLowerCase().replace('.', '');
@@ -141,7 +145,7 @@ router.post('/', auth_1.requireAuth, (req, res) => {
                     isGpsMissing: boolGpsMissing,
                 };
             }));
-            // Backwards-compatible response for single file callers
+            // Backwards-compatible response for both json.url and json.data.fileUrl callers
             const primary = savedFiles[0];
             return res.json({
                 success: true,
@@ -150,6 +154,10 @@ router.post('/', auth_1.requireAuth, (req, res) => {
                 filename: primary.filename,
                 originalName: primary.originalName,
                 size: primary.size,
+                data: {
+                    ...primary,
+                    fileUrl: primary.url,
+                },
                 files: savedFiles,
                 count: savedFiles.length,
             });
