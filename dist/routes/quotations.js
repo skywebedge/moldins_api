@@ -8,6 +8,8 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
+const productGradeSync_1 = require("../utils/productGradeSync");
 const router = express_1.default.Router();
 const quotationItemSchema = zod_1.z.object({
     productId: zod_1.z.string().min(1, 'उत्पाद चुनना आवश्यक है (Product is required)'),
@@ -36,10 +38,11 @@ async function generateQuotationNumber() {
     const year = new Date().getFullYear();
     return `QT-${year}-${String(count + 1).padStart(4, '0')}`;
 }
-// GET /api/quotations - List quotations
+// GET /api/quotations - List paginated quotations
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { partyId, status, startDate, endDate, search } = req.query;
+        const { partyId, status, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(partyId ? { partyId: String(partyId) } : {}),
@@ -55,31 +58,43 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             ...(search
                 ? {
                     OR: [
-                        { quotationNo: { contains: String(search) } },
-                        { party: { name: { contains: String(search) } } },
+                        { quotationNo: { contains: search } },
+                        { party: { name: { contains: search } } },
                     ],
                 }
                 : {}),
         };
-        const quotations = await prisma_1.default.quotation.findMany({
-            where,
-            orderBy: { date: 'desc' },
-            include: {
-                party: {
-                    select: { id: true, name: true, nameHindi: true, phone: true, address: true, gstin: true },
-                },
-                items: {
-                    include: {
-                        product: {
-                            select: { id: true, name: true, code: true, unit: true, size: true, grade: true },
+        const [quotations, total] = await Promise.all([
+            prisma_1.default.quotation.findMany({
+                where,
+                orderBy: { date: 'desc' },
+                skip,
+                take: limit,
+                include: {
+                    party: {
+                        select: { id: true, name: true, nameHindi: true, phone: true, address: true, gstin: true },
+                    },
+                    items: {
+                        include: {
+                            product: {
+                                select: { id: true, name: true, code: true, unit: true, size: true, grade: true },
+                            },
                         },
                     },
                 },
-            },
-        });
+            }),
+            prisma_1.default.quotation.count({ where }),
+        ]);
+        const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(quotations.flatMap((q) => q.items.map((it) => it.productId)));
+        const syncedQuotations = quotations.map((q) => ({
+            ...q,
+            items: (0, productGradeSync_1.applyGradeMapToLineItems)(q.items, gradeMap),
+        }));
         return res.json({
             success: true,
-            data: quotations,
+            data: syncedQuotations,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {
@@ -118,9 +133,13 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 error: 'कोटेशन नहीं मिला (Quotation not found)',
             });
         }
+        const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(quotation.items.map((it) => it.productId));
         return res.json({
             success: true,
-            data: quotation,
+            data: {
+                ...quotation,
+                items: (0, productGradeSync_1.applyGradeMapToLineItems)(quotation.items, gradeMap),
+            },
         });
     }
     catch (error) {

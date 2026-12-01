@@ -8,6 +8,7 @@ const express_1 = __importDefault(require("express"));
 const auth_1 = require("../middleware/auth");
 const prisma_1 = __importDefault(require("../prisma"));
 const productionCapacity_1 = require("../services/productionCapacity");
+const productGradeSync_1 = require("../utils/productGradeSync");
 const router = express_1.default.Router();
 let cachedKpis = null;
 const KPIS_CACHE_TTL_MS = 60 * 1000;
@@ -71,6 +72,7 @@ router.get('/dashboard-kpis', auth_1.requireAuth, (0, auth_1.requirePermission)(
         });
         const productRows = [];
         let totalAlerts = 0;
+        const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(products.map((p) => p.id));
         for (const prod of products) {
             const ordered = productOrderMap.get(prod.id) || 0;
             const dispatched = productDispatchMap.get(prod.id) || 0;
@@ -90,7 +92,7 @@ router.get('/dashboard-kpis', auth_1.requireAuth, (0, auth_1.requirePermission)(
             productRows.push({
                 productId: prod.id,
                 productName: prod.name,
-                grade: prod.grade,
+                grade: gradeMap.get(prod.id) || prod.grade,
                 size: prod.size,
                 pendingOrder,
                 canMake,

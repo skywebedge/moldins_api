@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { QuotationStatus, OrderStatus, AuditAction, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { getLatestProductionGradeMap, applyGradeMapToLineItems } from '../utils/productGradeSync';
 
 const router = express.Router();
 
@@ -36,14 +38,15 @@ async function generateQuotationNumber(): Promise<string> {
   return `QT-${year}-${String(count + 1).padStart(4, '0')}`;
 }
 
-// GET /api/quotations - List quotations
+// GET /api/quotations - List paginated quotations
 router.get(
   '/',
   requireAuth,
   requirePermission('canAccessFactory'),
   async (req: Request, res: Response) => {
     try {
-      const { partyId, status, startDate, endDate, search } = req.query;
+      const { partyId, status, startDate, endDate } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.QuotationWhereInput = {
         deletedAt: null,
@@ -60,33 +63,48 @@ router.get(
         ...(search
           ? {
               OR: [
-                { quotationNo: { contains: String(search) } },
-                { party: { name: { contains: String(search) } } },
+                { quotationNo: { contains: search } },
+                { party: { name: { contains: search } } },
               ],
             }
           : {}),
       };
 
-      const quotations = await prisma.quotation.findMany({
-        where,
-        orderBy: { date: 'desc' },
-        include: {
-          party: {
-            select: { id: true, name: true, nameHindi: true, phone: true, address: true, gstin: true },
-          },
-          items: {
-            include: {
-              product: {
-                select: { id: true, name: true, code: true, unit: true, size: true, grade: true },
+      const [quotations, total] = await Promise.all([
+        prisma.quotation.findMany({
+          where,
+          orderBy: { date: 'desc' },
+          skip,
+          take: limit,
+          include: {
+            party: {
+              select: { id: true, name: true, nameHindi: true, phone: true, address: true, gstin: true },
+            },
+            items: {
+              include: {
+                product: {
+                  select: { id: true, name: true, code: true, unit: true, size: true, grade: true },
+                },
               },
             },
           },
-        },
-      });
+        }),
+        prisma.quotation.count({ where }),
+      ]);
+
+      const gradeMap = await getLatestProductionGradeMap(
+        quotations.flatMap((q) => q.items.map((it) => it.productId))
+      );
+      const syncedQuotations = quotations.map((q) => ({
+        ...q,
+        items: applyGradeMapToLineItems(q.items, gradeMap),
+      }));
 
       return res.json({
         success: true,
-        data: quotations,
+        data: syncedQuotations,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
       });
     } catch (error: any) {
       console.error('Error fetching quotations:', error);
@@ -133,9 +151,16 @@ router.get(
         });
       }
 
+      const gradeMap = await getLatestProductionGradeMap(
+        quotation.items.map((it) => it.productId)
+      );
+
       return res.json({
         success: true,
-        data: quotation,
+        data: {
+          ...quotation,
+          items: applyGradeMapToLineItems(quotation.items, gradeMap),
+        },
       });
     } catch (error: any) {
       console.error('Error fetching quotation:', error);

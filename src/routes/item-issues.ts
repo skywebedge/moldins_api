@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { IssueStatus, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -14,14 +15,15 @@ const itemIssueSchema = z.object({
   remarks: z.string().optional().nullable(),
 });
 
-// GET /api/item-issues - List issued items with overdue alert flag
+// GET /api/item-issues - List paginated issued items with overdue alert flag
 router.get(
   '/',
   requireAuth,
   requirePermission('canAccessFactory'),
   async (req: Request, res: Response) => {
     try {
-      const { status, search } = req.query;
+      const { status } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.ItemIssueWhereInput = {
         deletedAt: null,
@@ -29,17 +31,22 @@ router.get(
         ...(search
           ? {
               OR: [
-                { item: { contains: String(search) } },
-                { issuedTo: { contains: String(search) } },
+                { item: { contains: search } },
+                { issuedTo: { contains: search } },
               ],
             }
           : {}),
       };
 
-      const issues = await prisma.itemIssue.findMany({
-        where,
-        orderBy: { issueDate: 'desc' },
-      });
+      const [issues, total] = await Promise.all([
+        prisma.itemIssue.findMany({
+          where,
+          orderBy: { issueDate: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.itemIssue.count({ where }),
+      ]);
 
       const today = new Date();
       // Add overdue flag: if status is ISSUED and returnDate is past today
@@ -55,7 +62,12 @@ router.get(
         };
       });
 
-      return res.json({ success: true, data: mapped });
+      return res.json({
+        success: true,
+        data: mapped,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
+      });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });
     }

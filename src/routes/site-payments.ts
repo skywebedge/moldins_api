@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -18,36 +19,87 @@ const sitePaymentSchema = z.object({
   paymentMode: z.enum(['CASH', 'CREDIT', 'BANK', 'ONLINE']).default('CASH'),
 });
 
-// GET /api/site-payments - List payments with site and contractor details
+// GET /api/site-payments - List paginated payments with site and contractor details
 router.get(
   '/',
   requireAuth,
   requirePermission('canAccessSite'),
   async (req: Request, res: Response) => {
     try {
-      const { siteId, contractorId, type } = req.query;
+      const { siteId, contractorId, type, status } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
       const user = req.user!;
       const whereClause: Prisma.SitePaymentWhereInput = {
         deletedAt: null,
         ...(siteId ? { siteId: String(siteId) } : {}),
         ...(contractorId ? { contractorId: String(contractorId) } : {}),
         ...(type ? { type: String(type) as any } : {}),
+        ...(status === 'APPROVED' ? { isApproved: true } : status === 'PENDING' ? { isApproved: false } : {}),
+        ...(search
+          ? {
+              OR: [
+                { personName: { contains: search } },
+                { description: { contains: search } },
+                { site: { name: { contains: search } } },
+              ],
+            }
+          : {}),
       };
 
       if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
         whereClause.siteId = { in: user.assignedSiteIds };
       }
 
-      const payments = await prisma.sitePayment.findMany({
-        where: whereClause,
-        include: {
-          site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-          contractor: { select: { id: true, name: true, nameHindi: true, currentBalance: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
+      const [payments, agg, pendingCount] = await Promise.all([
+        prisma.sitePayment.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            siteId: true,
+            contractorId: true,
+            type: true,
+            personName: true,
+            amount: true,
+            description: true,
+            extraAmount: true,
+            extraNote: true,
+            totalAmount: true,
+            paymentMode: true,
+            isApproved: true,
+            approvedBy: true,
+            approvedAt: true,
+            createdAt: true,
+            site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+            contractor: { select: { id: true, name: true, nameHindi: true, currentBalance: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        prisma.sitePayment.aggregate({
+          where: whereClause,
+          _sum: { totalAmount: true },
+          _count: { id: true },
+        }),
+        prisma.sitePayment.count({
+          where: { ...whereClause, isApproved: false },
+        }),
+      ]);
 
-      return res.json({ success: true, data: payments });
+      const total = agg._count.id;
+
+      return res.json({
+        success: true,
+        data: payments,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
+        summary: {
+          totalCount: total,
+          totalPaid: Number(agg._sum.totalAmount || 0),
+          pendingCount,
+          approvedCount: Math.max(0, total - pendingCount),
+        },
+      });
     } catch (error: any) {
       console.error('Error fetching site payments:', error);
       return res.status(500).json({ success: false, error: error.message });

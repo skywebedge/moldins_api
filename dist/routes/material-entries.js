@@ -9,6 +9,7 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const materialEntrySchema = zod_1.z.object({
     entryType: zod_1.z.nativeEnum(client_1.MaterialEntryType).default(client_1.MaterialEntryType.INWARD),
@@ -48,10 +49,11 @@ async function syncRawMaterialStock(tx, rawMaterialId) {
     });
     return totalStock;
 }
-// GET /api/material-entries - List all inward / usage entries
+// GET /api/material-entries - List paginated inward / usage entries
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { entryType, rawMaterialId, supplierId, startDate, endDate, search } = req.query;
+        const { entryType, rawMaterialId, supplierId, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(entryType ? { entryType: entryType } : {}),
@@ -68,30 +70,36 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             ...(search
                 ? {
                     OR: [
-                        { challanNo: { contains: String(search) } },
-                        { vehicleNumber: { contains: String(search) } },
-                        { rawMaterial: { name: { contains: String(search) } } },
-                        { supplier: { name: { contains: String(search) } } },
+                        { challanNo: { contains: search } },
+                        { vehicleNumber: { contains: search } },
+                        { rawMaterial: { name: { contains: search } } },
+                        { supplier: { name: { contains: search } } },
                     ],
                 }
                 : {}),
         };
-        const entries = await prisma_1.default.materialEntry.findMany({
-            where,
-            orderBy: { entryDate: 'desc' },
-            include: {
-                rawMaterial: {
-                    select: { id: true, name: true, nameHindi: true, unit: true, currentStock: true },
+        const [entries, total] = await Promise.all([
+            prisma_1.default.materialEntry.findMany({
+                where,
+                orderBy: { entryDate: 'desc' },
+                skip,
+                take: limit,
+                include: {
+                    rawMaterial: {
+                        select: { id: true, name: true, nameHindi: true, unit: true, currentStock: true },
+                    },
+                    supplier: {
+                        select: { id: true, name: true, nameHindi: true, phone: true },
+                    },
                 },
-                supplier: {
-                    select: { id: true, name: true, nameHindi: true, phone: true },
-                },
-            },
-        });
+            }),
+            prisma_1.default.materialEntry.count({ where }),
+        ]);
         return res.json({
             success: true,
             data: entries,
-            total: entries.length,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {

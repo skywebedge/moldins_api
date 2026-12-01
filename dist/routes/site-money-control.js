@@ -7,65 +7,143 @@ const express_1 = __importDefault(require("express"));
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const router = express_1.default.Router();
+// Short-lived in-memory cache (30s) for Money Control Audit
+const auditCache = new Map();
+const AUDIT_CACHE_TTL_MS = 30 * 1000;
 // GET /api/site-money-control or /api/site-money-control/audit - Owner Automated Red-Flag Audit Engine for Site Division
 router.get(['/', '/audit'], auth_1.requireAuth, (0, auth_1.requirePermission)('canViewMoneyControl'), // Strictly Owner locked
 async (_req, res) => {
     try {
+        const cached = auditCache.get('SITE_AUDIT');
+        if (cached && Date.now() - cached.timestamp < AUDIT_CACHE_TTL_MS) {
+            return res.json({ success: true, data: cached.data, cached: true });
+        }
         const redFlags = [];
         let moneyAtRiskTotal = 0;
-        // 1. Fetch all site operational data
-        const [sites, purchases, payments, contractors, measurements, vehicleLogs, machineDieselLogs, machineWorkLogs, unreturnedIssues, rentals, maintenances, expenses, waterTankers, transfers,] = await Promise.all([
+        // 1. Fetch site operational data in 3 controlled batches with narrow select (no SELECT *)
+        const [sites, purchases, payments, contractors] = await Promise.all([
             prisma_1.default.site.findMany({
                 where: { deletedAt: null },
-                include: { milestones: { where: { deletedAt: null } } },
+                select: {
+                    id: true,
+                    name: true,
+                    orderValue: true,
+                    milestones: {
+                        where: { deletedAt: null },
+                        select: { status: true, amount: true },
+                    },
+                },
             }),
             prisma_1.default.sitePurchase.findMany({
                 where: { deletedAt: null },
-                include: { items: true, site: true },
+                select: {
+                    id: true,
+                    siteId: true,
+                    totalAmount: true,
+                    photoUrl: true,
+                    isGpsMissing: true,
+                    site: { select: { name: true } },
+                    items: { select: { itemName: true, rate: true, quantity: true } },
+                },
             }),
             prisma_1.default.sitePayment.findMany({
                 where: { deletedAt: null },
-                include: { contractor: true, site: true },
+                select: {
+                    id: true,
+                    siteId: true,
+                    paymentMode: true,
+                    personName: true,
+                    totalAmount: true,
+                },
             }),
             prisma_1.default.contractor.findMany({
                 where: { deletedAt: null },
-                include: {
-                    measurements: { where: { deletedAt: null } },
-                    payments: { where: { deletedAt: null } },
+                select: {
+                    id: true,
+                    name: true,
+                    type: true,
+                    measurements: { where: { deletedAt: null }, select: { amount: true } },
+                    payments: { where: { deletedAt: null }, select: { totalAmount: true } },
                 },
             }),
+        ]);
+        const [measurements, vehicleLogs, machineDieselLogs, unreturnedIssues] = await Promise.all([
             prisma_1.default.measurement.findMany({
                 where: { deletedAt: null },
-                include: { site: true, contractor: true },
+                select: {
+                    id: true,
+                    amount: true,
+                    photoUrl: true,
+                    latitude: true,
+                    isGpsMissing: true,
+                },
             }),
             prisma_1.default.vehicleLog.findMany({
                 where: { deletedAt: null },
-                include: { vehicle: true },
+                select: {
+                    id: true,
+                    readingType: true,
+                    runTotal: true,
+                    dieselUsed: true,
+                    petrolAmount: true,
+                    vehicle: { select: { vehicleNumber: true } },
+                },
             }),
             prisma_1.default.machineDieselLog.findMany({
                 where: { deletedAt: null },
-            }),
-            prisma_1.default.machineWorkLog.findMany({
-                where: { deletedAt: null },
+                select: {
+                    id: true,
+                    machineName: true,
+                    operatingHours: true,
+                    dieselUsed: true,
+                },
             }),
             prisma_1.default.siteIssue.findMany({
                 where: { deletedAt: null, status: 'ISSUED' },
+                select: {
+                    id: true,
+                    item: true,
+                    issuedTo: true,
+                    returnDate: true,
+                },
             }),
-            prisma_1.default.siteRental.findMany({ where: { deletedAt: null } }),
-            prisma_1.default.siteMaintenance.findMany({ where: { deletedAt: null } }),
-            prisma_1.default.siteExpense.findMany({ where: { deletedAt: null } }),
-            prisma_1.default.waterTanker.findMany({ where: { deletedAt: null } }),
-            prisma_1.default.siteTransfer.findMany({ where: { deletedAt: null } }),
         ]);
+        const [rentalsAgg, maintenancesAgg, expenses, waterTankersAgg, transfersAgg] = await Promise.all([
+            prisma_1.default.siteRental.groupBy({
+                by: ['siteId'],
+                where: { deletedAt: null },
+                _sum: { totalAmount: true },
+            }),
+            prisma_1.default.siteMaintenance.aggregate({
+                where: { deletedAt: null },
+                _sum: { amount: true },
+            }),
+            prisma_1.default.siteExpense.findMany({
+                where: { deletedAt: null },
+                select: { amount: true, description: true },
+            }),
+            prisma_1.default.waterTanker.aggregate({
+                where: { deletedAt: null },
+                _sum: { totalAmount: true },
+            }),
+            prisma_1.default.siteTransfer.aggregate({
+                where: { deletedAt: null },
+                _sum: { amount: true },
+            }),
+        ]);
+        const rentals = rentalsAgg.map((r) => ({
+            siteId: r.siteId,
+            totalAmount: Number(r._sum.totalAmount || 0),
+        }));
         // Spending breakdown by head
         const purchaseSpent = purchases.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
         const contractorSpent = payments.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
         const vehiclePetrolSpent = vehicleLogs.reduce((s, v) => s + Number(v.petrolAmount || 0), 0);
-        const rentalSpent = rentals.reduce((s, r) => s + Number(r.totalAmount || 0), 0);
-        const maintenanceSpent = maintenances.reduce((s, m) => s + Number(m.amount || 0), 0);
+        const rentalSpent = rentals.reduce((s, r) => s + r.totalAmount, 0);
+        const maintenanceSpent = Number(maintenancesAgg._sum.amount || 0);
         const yardAndFoodSpent = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
-        const tankerSpent = waterTankers.reduce((s, t) => s + Number(t.totalAmount || 0), 0);
-        const transferSpent = transfers.reduce((s, tr) => s + Number(tr.amount || 0), 0);
+        const tankerSpent = Number(waterTankersAgg._sum.totalAmount || 0);
+        const transferSpent = Number(transfersAgg._sum.amount || 0);
         const totalSpent = purchaseSpent +
             contractorSpent +
             vehiclePetrolSpent +
@@ -306,18 +384,20 @@ async (_req, res) => {
             });
         }
         const highAlertsCount = redFlags.filter((r) => r.level === 'HIGH').length;
+        const payload = {
+            kpis: {
+                totalSpent,
+                moneyAtRisk: moneyAtRiskTotal,
+                redFlagsCount: redFlags.length,
+                highAlertsCount,
+            },
+            spendingByHead,
+            redFlags,
+        };
+        auditCache.set('SITE_AUDIT', { data: payload, timestamp: Date.now() });
         return res.json({
             success: true,
-            data: {
-                kpis: {
-                    totalSpent,
-                    moneyAtRisk: moneyAtRiskTotal,
-                    redFlagsCount: redFlags.length,
-                    highAlertsCount,
-                },
-                spendingByHead,
-                redFlags,
-            },
+            data: payload,
         });
     }
     catch (error) {

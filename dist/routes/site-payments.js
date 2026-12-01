@@ -8,6 +8,7 @@ const client_1 = require("@prisma/client");
 const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const sitePaymentSchema = zod_1.z.object({
     siteId: zod_1.z.string().min(1, 'साइट चयन आवश्यक है (Site is required)'),
@@ -20,29 +21,79 @@ const sitePaymentSchema = zod_1.z.object({
     extraNote: zod_1.z.string().optional(),
     paymentMode: zod_1.z.enum(['CASH', 'CREDIT', 'BANK', 'ONLINE']).default('CASH'),
 });
-// GET /api/site-payments - List payments with site and contractor details
+// GET /api/site-payments - List paginated payments with site and contractor details
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
-        const { siteId, contractorId, type } = req.query;
+        const { siteId, contractorId, type, status } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const user = req.user;
         const whereClause = {
             deletedAt: null,
             ...(siteId ? { siteId: String(siteId) } : {}),
             ...(contractorId ? { contractorId: String(contractorId) } : {}),
             ...(type ? { type: String(type) } : {}),
+            ...(status === 'APPROVED' ? { isApproved: true } : status === 'PENDING' ? { isApproved: false } : {}),
+            ...(search
+                ? {
+                    OR: [
+                        { personName: { contains: search } },
+                        { description: { contains: search } },
+                        { site: { name: { contains: search } } },
+                    ],
+                }
+                : {}),
         };
         if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
             whereClause.siteId = { in: user.assignedSiteIds };
         }
-        const payments = await prisma_1.default.sitePayment.findMany({
-            where: whereClause,
-            include: {
-                site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-                contractor: { select: { id: true, name: true, nameHindi: true, currentBalance: true } },
+        const [payments, agg, pendingCount] = await Promise.all([
+            prisma_1.default.sitePayment.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                select: {
+                    id: true,
+                    siteId: true,
+                    contractorId: true,
+                    type: true,
+                    personName: true,
+                    amount: true,
+                    description: true,
+                    extraAmount: true,
+                    extraNote: true,
+                    totalAmount: true,
+                    paymentMode: true,
+                    isApproved: true,
+                    approvedBy: true,
+                    approvedAt: true,
+                    createdAt: true,
+                    site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                    contractor: { select: { id: true, name: true, nameHindi: true, currentBalance: true } },
+                },
+                orderBy: { createdAt: 'desc' },
+            }),
+            prisma_1.default.sitePayment.aggregate({
+                where: whereClause,
+                _sum: { totalAmount: true },
+                _count: { id: true },
+            }),
+            prisma_1.default.sitePayment.count({
+                where: { ...whereClause, isApproved: false },
+            }),
+        ]);
+        const total = agg._count.id;
+        return res.json({
+            success: true,
+            data: payments,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
+            summary: {
+                totalCount: total,
+                totalPaid: Number(agg._sum.totalAmount || 0),
+                pendingCount,
+                approvedCount: Math.max(0, total - pendingCount),
             },
-            orderBy: { createdAt: 'desc' },
         });
-        return res.json({ success: true, data: payments });
     }
     catch (error) {
         console.error('Error fetching site payments:', error);

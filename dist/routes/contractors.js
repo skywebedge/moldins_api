@@ -8,36 +8,65 @@ const client_1 = require("@prisma/client");
 const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const contractorSchema = zod_1.z.object({
-    name: zod_1.z.string().min(1, 'ठेकेदार / मजदूर का नाम आवश्यक है (Name is required)'),
-    nameHindi: zod_1.z.string().optional(),
-    type: zod_1.z.enum(['CONTRACTOR', 'LABOUR', 'SUB_CONTRACTOR']).default('CONTRACTOR'),
-    phone: zod_1.z.string().optional(),
-    address: zod_1.z.string().optional(),
-    pan: zod_1.z.string().optional(),
-    gstin: zod_1.z.string().optional(),
+    name: zod_1.z.string().min(1, 'Sub Contractor / Labour name is required'),
+    nameHindi: zod_1.z.string().optional().nullable(),
+    type: zod_1.z.enum(['CONTRACTOR', 'LABOUR', 'SUB_CONTRACTOR']).default('SUB_CONTRACTOR'),
+    phone: zod_1.z.string().optional().nullable(),
+    address: zod_1.z.string().optional().nullable(),
+    pan: zod_1.z.string().optional().nullable(),
+    panPhotoUrl: zod_1.z.string().optional().nullable(),
+    aadharNumber: zod_1.z.string().optional().nullable(),
+    aadharPhotoUrl: zod_1.z.string().optional().nullable(),
+    bankPassbookPhotoUrl: zod_1.z.string().optional().nullable(),
+    bankName: zod_1.z.string().optional().nullable(),
+    accountNumber: zod_1.z.string().optional().nullable(),
+    ifscCode: zod_1.z.string().optional().nullable(),
+    gstin: zod_1.z.string().optional().nullable(),
     defaultRate: zod_1.z.number().min(0).default(0),
 });
-// GET /api/contractors - List all contractors
+// GET /api/contractors - List paginated sub contractors
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { type } = req.query;
-        const contractors = await prisma_1.default.contractor.findMany({
-            where: {
-                deletedAt: null,
-                ...(type ? { type: String(type) } : {}),
-            },
-            orderBy: { name: 'asc' },
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
+        const where = {
+            deletedAt: null,
+            ...(type ? { type: String(type) } : {}),
+            ...(search
+                ? {
+                    OR: [
+                        { name: { contains: search } },
+                        { nameHindi: { contains: search } },
+                        { phone: { contains: search } },
+                    ],
+                }
+                : {}),
+        };
+        const [contractors, total] = await Promise.all([
+            prisma_1.default.contractor.findMany({
+                where,
+                orderBy: { name: 'asc' },
+                skip,
+                take: limit,
+            }),
+            prisma_1.default.contractor.count({ where }),
+        ]);
+        return res.json({
+            success: true,
+            data: contractors,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
-        return res.json({ success: true, data: contractors });
     }
     catch (error) {
-        console.error('Error fetching contractors:', error);
+        console.error('Error fetching sub contractors:', error);
         return res.status(500).json({ success: false, error: error.message });
     }
 });
-// GET /api/contractors/:id - Get contractor details with measurements and payment history
+// GET /api/contractors/:id - Get sub contractor details
 router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { id } = req.params;
@@ -59,16 +88,16 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessS
             },
         });
         if (!contractor) {
-            return res.status(404).json({ success: false, error: 'ठेकेदार नहीं मिला' });
+            return res.status(404).json({ success: false, error: 'Sub Contractor not found' });
         }
         return res.json({ success: true, data: contractor });
     }
     catch (error) {
-        console.error('Error fetching contractor details:', error);
+        console.error('Error fetching sub contractor details:', error);
         return res.status(500).json({ success: false, error: error.message });
     }
 });
-// POST /api/contractors - Create new contractor
+// POST /api/contractors - Create new sub contractor / labour
 router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const parsed = contractorSchema.parse(req.body);
@@ -77,11 +106,18 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSit
                 name: parsed.name,
                 nameHindi: parsed.nameHindi || parsed.name,
                 type: parsed.type,
-                phone: parsed.phone,
-                address: parsed.address,
-                pan: parsed.pan,
-                gstin: parsed.gstin,
-                defaultRate: new client_1.Prisma.Decimal(parsed.defaultRate),
+                phone: parsed.phone || null,
+                address: parsed.address || null,
+                pan: parsed.pan || null,
+                panPhotoUrl: parsed.panPhotoUrl || null,
+                aadharNumber: parsed.aadharNumber || null,
+                aadharPhotoUrl: parsed.aadharPhotoUrl || null,
+                bankPassbookPhotoUrl: parsed.bankPassbookPhotoUrl || null,
+                bankName: parsed.bankName || null,
+                accountNumber: parsed.accountNumber || null,
+                ifscCode: parsed.ifscCode || null,
+                gstin: parsed.gstin || null,
+                defaultRate: new client_1.Prisma.Decimal(parsed.defaultRate || 0),
                 totalMeasured: new client_1.Prisma.Decimal(0),
                 totalPaid: new client_1.Prisma.Decimal(0),
                 currentBalance: new client_1.Prisma.Decimal(0),
@@ -90,16 +126,16 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSit
         });
         return res.status(201).json({
             success: true,
-            message: 'ठेकेदार / लेबर खाता सफलतापूर्वक बनाया गया',
+            message: 'Sub Contractor profile created successfully',
             data: contractor,
         });
     }
     catch (error) {
-        console.error('Error creating contractor:', error);
+        console.error('Error creating sub contractor:', error);
         return res.status(400).json({ success: false, error: error.message });
     }
 });
-// PUT /api/contractors/:id
+// PUT /api/contractors/:id - Update sub contractor profile
 router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { id } = req.params;
@@ -112,19 +148,28 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessS
                 ...(parsed.type ? { type: parsed.type } : {}),
                 ...(parsed.phone !== undefined ? { phone: parsed.phone } : {}),
                 ...(parsed.address !== undefined ? { address: parsed.address } : {}),
+                ...(parsed.pan !== undefined ? { pan: parsed.pan } : {}),
+                ...(parsed.panPhotoUrl !== undefined ? { panPhotoUrl: parsed.panPhotoUrl } : {}),
+                ...(parsed.aadharNumber !== undefined ? { aadharNumber: parsed.aadharNumber } : {}),
+                ...(parsed.aadharPhotoUrl !== undefined ? { aadharPhotoUrl: parsed.aadharPhotoUrl } : {}),
+                ...(parsed.bankPassbookPhotoUrl !== undefined ? { bankPassbookPhotoUrl: parsed.bankPassbookPhotoUrl } : {}),
+                ...(parsed.bankName !== undefined ? { bankName: parsed.bankName } : {}),
+                ...(parsed.accountNumber !== undefined ? { accountNumber: parsed.accountNumber } : {}),
+                ...(parsed.ifscCode !== undefined ? { ifscCode: parsed.ifscCode } : {}),
+                ...(parsed.gstin !== undefined ? { gstin: parsed.gstin } : {}),
                 ...(parsed.defaultRate !== undefined
                     ? { defaultRate: new client_1.Prisma.Decimal(parsed.defaultRate) }
                     : {}),
             },
         });
-        return res.json({ success: true, message: 'ठेकेदार विवरण अपडेट हुआ', data: updated });
+        return res.json({ success: true, message: 'Sub Contractor profile updated successfully', data: updated });
     }
     catch (error) {
-        console.error('Error updating contractor:', error);
+        console.error('Error updating sub contractor:', error);
         return res.status(400).json({ success: false, error: error.message });
     }
 });
-// DELETE /api/contractors/:id - Soft delete contractor
+// DELETE /api/contractors/:id - Soft delete sub contractor
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { id } = req.params;
@@ -132,16 +177,16 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcce
             where: { id, deletedAt: null },
         });
         if (!contractor) {
-            return res.status(404).json({ success: false, error: 'ठेकेदार नहीं मिला' });
+            return res.status(404).json({ success: false, error: 'Sub Contractor not found' });
         }
         await prisma_1.default.contractor.update({
             where: { id },
             data: { deletedAt: new Date() },
         });
-        return res.json({ success: true, message: 'ठेकेदार सफलतापूर्वक हटाया गया' });
+        return res.json({ success: true, message: 'Sub Contractor deleted successfully' });
     }
     catch (error) {
-        console.error('Error deleting contractor:', error);
+        console.error('Error deleting sub contractor:', error);
         return res.status(500).json({ success: false, error: error.message });
     }
 });

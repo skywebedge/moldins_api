@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { PaymentMode, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -31,22 +32,23 @@ function calculateRentalDays(fromDateStr: string, toDateStr: string): number {
   return Math.max(1, diffDays);
 }
 
-// GET /api/rentals - List factory rentals
+// GET /api/rentals - List paginated factory rentals
 router.get(
   '/',
   requireAuth,
   requirePermission('canAccessFactory'),
   async (req: Request, res: Response) => {
     try {
-      const { search, startDate, endDate } = req.query;
+      const { startDate, endDate } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.FactoryRentalWhereInput = {
         deletedAt: null,
         ...(search
           ? {
               OR: [
-                { itemRented: { contains: String(search) } },
-                { remarks: { contains: String(search) } },
+                { itemRented: { contains: search } },
+                { remarks: { contains: search } },
               ],
             }
           : {}),
@@ -60,12 +62,22 @@ router.get(
           : {}),
       };
 
-      const rentals = await prisma.factoryRental.findMany({
-        where,
-        orderBy: { rentalDate: 'desc' },
-      });
+      const [rentals, total] = await Promise.all([
+        prisma.factoryRental.findMany({
+          where,
+          orderBy: { rentalDate: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.factoryRental.count({ where }),
+      ]);
 
-      return res.json({ success: true, data: rentals });
+      return res.json({
+        success: true,
+        data: rentals,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
+      });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });
     }

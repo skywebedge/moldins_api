@@ -8,6 +8,7 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const rawMaterialSchema = zod_1.z.object({
     name: zod_1.z.string().min(2, 'Material ka naam kam se kam 2 akshar ka hona chahiye'),
@@ -157,49 +158,76 @@ router.delete('/categories/:id', auth_1.requireAuth, (0, auth_1.requireRole)([cl
         return res.status(500).json({ success: false, message: 'Failed to delete material category.' });
     }
 });
-// GET /api/raw-materials - List raw materials
+// GET /api/raw-materials - List paginated raw materials
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { categoryId, lowStock, search } = req.query;
+        const { categoryId, lowStock } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(categoryId ? { categoryId: String(categoryId) } : {}),
             ...(search
                 ? {
                     OR: [
-                        { name: { contains: String(search) } },
-                        { nameHindi: { contains: String(search) } },
+                        { name: { contains: search } },
+                        { nameHindi: { contains: search } },
                     ],
                 }
                 : {}),
         };
-        const materials = await prisma_1.default.rawMaterial.findMany({
-            where,
-            orderBy: { name: 'asc' },
-            include: {
-                category: {
-                    select: { id: true, name: true, nameHindi: true },
+        if (lowStock === 'true') {
+            const materials = await prisma_1.default.rawMaterial.findMany({
+                where,
+                orderBy: { name: 'asc' },
+                include: { category: { select: { id: true, name: true, nameHindi: true } } },
+            });
+            const transformed = materials
+                .map((m) => {
+                const current = Number(m.currentStock);
+                const min = Number(m.minStock);
+                return { ...m, isLowStock: current < min, currentStockNum: current, minStockNum: min };
+            })
+                .filter((m) => m.isLowStock);
+            const total = transformed.length;
+            const paged = transformed.slice(skip, skip + limit);
+            return res.json({
+                success: true,
+                data: paged,
+                total,
+                lowStockCount: total,
+                pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
+            });
+        }
+        const [materials, total] = await Promise.all([
+            prisma_1.default.rawMaterial.findMany({
+                where,
+                orderBy: { name: 'asc' },
+                skip,
+                take: limit,
+                include: {
+                    category: {
+                        select: { id: true, name: true, nameHindi: true },
+                    },
                 },
-            },
-        });
-        // Check low stock condition: Balance < Minimum
+            }),
+            prisma_1.default.rawMaterial.count({ where }),
+        ]);
         const transformed = materials.map((m) => {
             const current = Number(m.currentStock);
             const min = Number(m.minStock);
-            const isLowStock = current < min;
             return {
                 ...m,
-                isLowStock,
+                isLowStock: current < min,
                 currentStockNum: current,
                 minStockNum: min,
             };
         });
-        const finalResult = lowStock === 'true' ? transformed.filter((m) => m.isLowStock) : transformed;
         return res.json({
             success: true,
-            data: finalResult,
-            total: finalResult.length,
+            data: transformed,
+            total,
             lowStockCount: transformed.filter((m) => m.isLowStock).length,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {

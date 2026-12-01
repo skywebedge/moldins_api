@@ -32,30 +32,40 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
         const sevenDaysAgo = new Date();
         sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
         sevenDaysAgo.setHours(0, 0, 0, 0);
-        // Execute all dashboard queries concurrently in parallel
-        const [todayProductions, todayChallans, todayBreakages, rawMaterials, weekProductions, weekChallans,] = await Promise.all([
-            prisma_1.default.dailyProduction.findMany({
+        // Execute all dashboard queries concurrently in parallel with narrow column selects
+        const [todayProdAgg, todayChallans, todayBreakageAgg, rawMaterials, weekProductions, weekChallans,] = await Promise.all([
+            prisma_1.default.dailyProduction.aggregate({
                 where: {
                     deletedAt: null,
                     productionDate: { gte: todayStart, lte: todayEnd },
                 },
+                _sum: { piecesProduced: true, balanceProduction: true },
             }),
             prisma_1.default.deliveryChallan.findMany({
                 where: {
                     deletedAt: null,
                     date: { gte: todayStart, lte: todayEnd },
                 },
-                include: { items: true },
+                select: { id: true, items: { select: { pieces: true } } },
             }),
-            prisma_1.default.mouldBreakage.findMany({
+            prisma_1.default.mouldBreakage.aggregate({
                 where: {
                     deletedAt: null,
                     breakageDate: { gte: todayStart, lte: todayEnd },
                 },
+                _sum: { piecesBroken: true },
             }),
             prisma_1.default.rawMaterial.findMany({
                 where: { deletedAt: null },
-                include: { category: true },
+                select: {
+                    id: true,
+                    name: true,
+                    nameHindi: true,
+                    unit: true,
+                    currentStock: true,
+                    minStock: true,
+                    category: { select: { name: true } },
+                },
                 orderBy: { currentStock: 'asc' },
             }),
             prisma_1.default.dailyProduction.findMany({
@@ -63,25 +73,26 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
                     deletedAt: null,
                     productionDate: { gte: sevenDaysAgo },
                 },
+                select: { productionDate: true, piecesProduced: true },
             }),
             prisma_1.default.deliveryChallan.findMany({
                 where: {
                     deletedAt: null,
                     date: { gte: sevenDaysAgo },
                 },
-                include: { items: true },
+                select: { date: true, items: { select: { pieces: true } } },
             }),
         ]);
         // 1. Production Calculations
-        const productionToday = todayProductions.reduce((sum, p) => sum + Number(p.piecesProduced || 0), 0);
-        const targetBalance = todayProductions.reduce((sum, p) => sum + Number(p.balanceProduction || 0), 0);
+        const productionToday = Number(todayProdAgg._sum.piecesProduced || 0);
+        const targetBalance = Number(todayProdAgg._sum.balanceProduction || 0);
         // 2. Dispatch Calculations
         const dispatchToday = todayChallans.reduce((sum, ch) => {
             const itPcs = ch.items.reduce((s, it) => s + Number(it.pieces || 0), 0);
             return sum + itPcs;
         }, 0);
         // 3. Mould Breakage Calculations
-        const breakageToday = todayBreakages.reduce((sum, b) => sum + Number(b.piecesBroken || 0), 0);
+        const breakageToday = Number(todayBreakageAgg._sum.piecesBroken || 0);
         // 4. Low Stock Raw Materials
         const lowStockMaterials = rawMaterials.map((rm) => {
             const current = Number(rm.currentStock);

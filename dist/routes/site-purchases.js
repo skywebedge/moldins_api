@@ -8,6 +8,7 @@ const client_1 = require("@prisma/client");
 const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const purchaseItemSchema = zod_1.z.object({
     itemName: zod_1.z.string().min(1, 'सामग्री/उपकरण का नाम आवश्यक है (Item name is required)'),
@@ -29,42 +30,134 @@ const sitePurchaseSchema = zod_1.z.object({
     photoUrl: zod_1.z.string().optional(),
     isGpsMissing: zod_1.z.boolean().default(false),
 });
-// GET /api/site-purchases - List purchases (with optional siteId filter)
+// GET /api/site-purchases - List paginated purchases (with optional siteId / search filter)
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { siteId } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const user = req.user;
         const whereClause = {
             deletedAt: null,
             ...(siteId ? { siteId: String(siteId) } : {}),
+            ...(search
+                ? {
+                    OR: [
+                        { challanNo: { contains: search } },
+                        { supplierName: { contains: search } },
+                        { site: { name: { contains: search } } },
+                        { items: { some: { itemName: { contains: search } } } },
+                    ],
+                }
+                : {}),
         };
         if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
             whereClause.siteId = { in: user.assignedSiteIds };
         }
-        const purchases = await prisma_1.default.sitePurchase.findMany({
-            where: whereClause,
-            include: {
-                site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-                items: true,
+        const [purchases, agg] = await Promise.all([
+            prisma_1.default.sitePurchase.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                select: {
+                    id: true,
+                    siteId: true,
+                    challanNo: true,
+                    date: true,
+                    supplierName: true,
+                    gstNo: true,
+                    address: true,
+                    paymentMode: true,
+                    loadingCharges: true,
+                    itemsAmount: true,
+                    totalAmount: true,
+                    photoUrl: true,
+                    isGpsMissing: true,
+                    site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                    items: {
+                        select: { id: true, itemName: true, quantity: true, unit: true, rate: true, amount: true },
+                    },
+                },
+                orderBy: { date: 'desc' },
+            }),
+            prisma_1.default.sitePurchase.aggregate({
+                where: whereClause,
+                _sum: { totalAmount: true },
+                _count: { id: true },
+            }),
+        ]);
+        const total = agg._count.id;
+        return res.json({
+            success: true,
+            data: purchases,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
+            summary: {
+                totalCount: total,
+                totalPurchasedAmount: Number(agg._sum.totalAmount || 0),
             },
-            orderBy: { date: 'desc' },
         });
-        return res.json({ success: true, data: purchases });
     }
     catch (error) {
         console.error('Error fetching site purchases:', error);
         return res.status(500).json({ success: false, error: error.message });
     }
 });
-// GET /api/site-purchases/inventory/:siteId - List inventory of a specific site
+// GET /api/site-purchases/inventory/:siteId - List paginated inventory of a specific site (or ALL)
 router.get('/inventory/:siteId', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { siteId } = req.params;
-        const inventories = await prisma_1.default.siteInventory.findMany({
-            where: { siteId, deletedAt: null },
-            orderBy: { itemName: 'asc' },
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
+        const user = req.user;
+        const whereClause = {
+            deletedAt: null,
+            ...(siteId && siteId !== 'ALL' ? { siteId } : {}),
+            ...(search
+                ? {
+                    OR: [
+                        { itemName: { contains: search } },
+                        { category: { contains: search } },
+                    ],
+                }
+                : {}),
+        };
+        if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
+            whereClause.siteId = { in: user.assignedSiteIds };
+        }
+        const [inventories, agg] = await Promise.all([
+            prisma_1.default.siteInventory.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                select: {
+                    id: true,
+                    siteId: true,
+                    itemName: true,
+                    category: true,
+                    currentStock: true,
+                    unit: true,
+                    minStock: true,
+                    lastPurchasedAt: true,
+                    site: { select: { id: true, name: true, nameHindi: true } },
+                },
+                orderBy: { itemName: 'asc' },
+            }),
+            prisma_1.default.siteInventory.aggregate({
+                where: whereClause,
+                _sum: { currentStock: true },
+                _count: { id: true },
+            }),
+        ]);
+        const total = agg._count.id;
+        return res.json({
+            success: true,
+            data: inventories,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
+            summary: {
+                totalItems: total,
+                totalStockCount: Number(agg._sum.currentStock || 0),
+            },
         });
-        return res.json({ success: true, data: inventories });
     }
     catch (error) {
         console.error('Error fetching site inventory:', error);
@@ -78,8 +171,8 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessS
         const purchase = await prisma_1.default.sitePurchase.findFirst({
             where: { id, deletedAt: null },
             include: {
-                site: true,
-                items: true,
+                site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true, department: true, location: true } },
+                items: { select: { id: true, itemName: true, quantity: true, unit: true, rate: true, amount: true } },
             },
         });
         if (!purchase) {

@@ -9,6 +9,7 @@ import {
 } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -55,10 +56,11 @@ export async function syncRawMaterialStock(tx: Prisma.TransactionClient, rawMate
   return totalStock;
 }
 
-// GET /api/material-entries - List all inward / usage entries
+// GET /api/material-entries - List paginated inward / usage entries
 router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
   try {
-    const { entryType, rawMaterialId, supplierId, startDate, endDate, search } = req.query;
+    const { entryType, rawMaterialId, supplierId, startDate, endDate } = req.query;
+    const { page, limit, skip, search } = parsePagination(req.query);
 
     const where: Prisma.MaterialEntryWhereInput = {
       deletedAt: null,
@@ -76,32 +78,38 @@ router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: 
       ...(search
         ? {
             OR: [
-              { challanNo: { contains: String(search) } },
-              { vehicleNumber: { contains: String(search) } },
-              { rawMaterial: { name: { contains: String(search) } } },
-              { supplier: { name: { contains: String(search) } } },
+              { challanNo: { contains: search } },
+              { vehicleNumber: { contains: search } },
+              { rawMaterial: { name: { contains: search } } },
+              { supplier: { name: { contains: search } } },
             ],
           }
         : {}),
     };
 
-    const entries = await prisma.materialEntry.findMany({
-      where,
-      orderBy: { entryDate: 'desc' },
-      include: {
-        rawMaterial: {
-          select: { id: true, name: true, nameHindi: true, unit: true, currentStock: true },
+    const [entries, total] = await Promise.all([
+      prisma.materialEntry.findMany({
+        where,
+        orderBy: { entryDate: 'desc' },
+        skip,
+        take: limit,
+        include: {
+          rawMaterial: {
+            select: { id: true, name: true, nameHindi: true, unit: true, currentStock: true },
+          },
+          supplier: {
+            select: { id: true, name: true, nameHindi: true, phone: true },
+          },
         },
-        supplier: {
-          select: { id: true, name: true, nameHindi: true, phone: true },
-        },
-      },
-    });
+      }),
+      prisma.materialEntry.count({ where }),
+    ]);
 
     return res.json({
       success: true,
       data: entries,
-      total: entries.length,
+      total,
+      pagination: buildPaginationMeta(page, limit, total),
     });
   } catch (error: any) {
     console.error('Error fetching material entries:', error);

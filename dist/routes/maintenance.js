@@ -8,6 +8,7 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const maintenanceSchema = zod_1.z.object({
     maintenanceDate: zod_1.z.string().optional(),
@@ -20,18 +21,19 @@ const maintenanceSchema = zod_1.z.object({
     photoUrl: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
 });
-// GET /api/maintenance - List maintenance records
+// GET /api/maintenance - List paginated maintenance records
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { search, startDate, endDate } = req.query;
+        const { startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(search
                 ? {
                     OR: [
-                        { itemMachine: { contains: String(search) } },
-                        { technicianName: { contains: String(search) } },
-                        { materialUsed: { contains: String(search) } },
+                        { itemMachine: { contains: search } },
+                        { technicianName: { contains: search } },
+                        { materialUsed: { contains: search } },
                     ],
                 }
                 : {}),
@@ -44,11 +46,21 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 }
                 : {}),
         };
-        const records = await prisma_1.default.factoryMaintenance.findMany({
-            where,
-            orderBy: { maintenanceDate: 'desc' },
+        const [records, total] = await Promise.all([
+            prisma_1.default.factoryMaintenance.findMany({
+                where,
+                orderBy: { maintenanceDate: 'desc' },
+                skip,
+                take: limit,
+            }),
+            prisma_1.default.factoryMaintenance.count({ where }),
+        ]);
+        return res.json({
+            success: true,
+            data: records,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
-        return res.json({ success: true, data: records });
     }
     catch (error) {
         return res.status(500).json({ success: false, error: error.message });

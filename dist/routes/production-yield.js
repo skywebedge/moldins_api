@@ -8,6 +8,7 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const productGradeSync_1 = require("../utils/productGradeSync");
 const router = express_1.default.Router();
 // Helper: Calculate date range based on period param
 function normalizeName(str) {
@@ -115,7 +116,6 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
         const productWhere = {
             deletedAt: null,
             ...(typeFilter && typeFilter !== 'ALL' ? { type: { contains: typeFilter } } : {}),
-            ...(gradeFilter && gradeFilter !== 'ALL' ? { grade: { contains: gradeFilter } } : {}),
             ...(search
                 ? {
                     OR: [
@@ -186,10 +186,14 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
         ]);
         // Map raw materials by id
         const rawMaterialMap = new Map(rawMaterials.map((rm) => [rm.id, rm]));
+        const latestGradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(products.map((p) => p.id));
         // 4. Compute Product-wise Yield & Expectations
         let totalExpectedPiecesOverall = 0;
         let totalActualPiecesOverall = 0;
-        const productYieldList = products.map((product) => {
+        const filteredProducts = gradeFilter && gradeFilter !== 'ALL'
+            ? products.filter((p) => (latestGradeMap.get(p.id) || p.grade).toLowerCase().includes(gradeFilter.toLowerCase()))
+            : products;
+        const productYieldList = filteredProducts.map((product) => {
             // Find best applicable recipe: first product-specific, then name-matching
             let recipe = product.recipes && product.recipes.length > 0 ? product.recipes[0] : null;
             if (!recipe) {
@@ -298,7 +302,7 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                 code: product.code,
                 type: product.type,
                 size: product.size,
-                grade: product.grade,
+                grade: latestGradeMap.get(product.id) || product.grade,
                 unit: product.unit,
                 currentStock: Number(product.currentStock) || 0,
                 sellingPrice: Number(product.sellingPrice) || 0,
@@ -379,8 +383,8 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
             startDate: start,
             endDate: end,
             kpi: {
-                totalProducts: products.length,
-                productsWithRecipe: products.filter((p) => p.recipes.length > 0).length,
+                totalProducts: filteredProducts.length,
+                productsWithRecipe: filteredProducts.filter((p) => p.recipes.length > 0).length,
                 totalExpectedPieces: totalExpectedPiecesOverall,
                 totalActualPieces: totalActualPiecesOverall,
                 overallVariance: totalActualPiecesOverall - totalExpectedPiecesOverall,
@@ -438,11 +442,13 @@ router.post('/simulate', auth_1.requireAuth, (0, auth_1.requirePermission)('canA
         if (!product) {
             return res.status(404).json({ success: false, message: 'Product not found' });
         }
+        const simGradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)([product.id]);
+        const resolvedProdGrade = simGradeMap.get(product.id) || product.grade;
         let recipe = product.recipes[0];
         if (!recipe) {
             // Fallback to grade recipe
             recipe = (await prisma_1.default.recipe.findFirst({
-                where: { grade: product.grade, deletedAt: null },
+                where: { grade: resolvedProdGrade, deletedAt: null },
                 include: {
                     items: {
                         include: {
@@ -505,7 +511,7 @@ router.post('/simulate', auth_1.requireAuth, (0, auth_1.requirePermission)('canA
                     name: product.name,
                     code: product.code,
                     size: product.size,
-                    grade: product.grade,
+                    grade: resolvedProdGrade,
                     sellingPrice,
                 },
                 primaryMaterial: {

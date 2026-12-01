@@ -149,6 +149,10 @@ model Party {
   address         String?
   gstin           String?
   pan             String?
+  aadharNumber    String?
+  aadharPhotoUrl  String?
+  panPhotoUrl     String?
+  bankPassbookPhotoUrl String?
   openingBalance  Decimal      @default(0.00) @db.Decimal(15, 2)
   currentBalance  Decimal      @default(0.00) @db.Decimal(15, 2)
   creditLimit     Decimal      @default(0.00) @db.Decimal(15, 2)
@@ -164,6 +168,7 @@ model Party {
   challans        DeliveryChallan[]
   subContracts    SubContractorLedger[]
 
+  @@index([deletedAt, type, name])
   @@map("parties")
 }
 
@@ -246,6 +251,9 @@ model Product {
   sellingPrice    Decimal      @default(0.00) @db.Decimal(12, 2)
   minStock        Decimal      @default(0.00) @db.Decimal(12, 2)
   currentStock    Decimal      @default(0.00) @db.Decimal(15, 2) // Cache calculated from StockMovement
+  weightKg        Decimal?     @default(0.00) @db.Decimal(10, 2)
+  isFactoryProduct Boolean     @default(false)
+  imageUrl        String?
 
   createdBy       String?
   createdAt       DateTime     @default(now())
@@ -258,6 +266,7 @@ model Product {
   orderItems      OrderItem[]
   challanItems    ChallanItem[]
 
+  @@index([deletedAt, name])
   @@map("products")
 }
 
@@ -297,6 +306,8 @@ model RawMaterial {
   recipeItems     RecipeItem[]
   materialEntries MaterialEntry[]
 
+  @@index([deletedAt, name])
+  @@index([categoryId])
   @@map("raw_materials")
 }
 
@@ -309,6 +320,7 @@ model Recipe {
   wastagePct      Decimal       @default(3.00) @db.Decimal(5, 2) // Default 3% production wastage
   description     String?
   isLocked        Boolean       @default(true) // Only Owner can edit
+  variants        Json?
 
   createdBy       String?
   createdAt       DateTime      @default(now())
@@ -318,6 +330,7 @@ model Recipe {
   product         Product?      @relation(fields: [productId], references: [id], onDelete: SetNull)
   items           RecipeItem[]
 
+  @@index([deletedAt, productId])
   @@map("recipes")
 }
 
@@ -331,6 +344,8 @@ model RecipeItem {
   recipe          Recipe       @relation(fields: [recipeId], references: [id], onDelete: Cascade)
   rawMaterial     RawMaterial  @relation(fields: [rawMaterialId], references: [id])
 
+  @@index([recipeId])
+  @@index([rawMaterialId])
   @@map("recipe_items")
 }
 
@@ -351,8 +366,9 @@ model StockMovement {
   updatedAt       DateTime          @updatedAt
   deletedAt       DateTime?
 
-  @@index([itemType, itemId])
-  @@index([referenceType, referenceId])
+  @@index([itemType, itemId, deletedAt])
+  @@index([referenceType, referenceId, deletedAt])
+  @@index([createdAt])
   @@map("stock_movements")
 }
 
@@ -381,6 +397,10 @@ model MaterialEntry {
   supplier        Party?            @relation(fields: [supplierId], references: [id], onDelete: SetNull)
   rawMaterial     RawMaterial       @relation(fields: [rawMaterialId], references: [id])
 
+  @@index([deletedAt, entryDate])
+  @@index([entryType, deletedAt])
+  @@index([rawMaterialId])
+  @@index([supplierId])
   @@map("material_entries")
 }
 
@@ -412,6 +432,8 @@ model DailyProduction {
 
   product             Product       @relation(fields: [productId], references: [id])
 
+  @@index([deletedAt, productionDate])
+  @@index([productId])
   @@map("daily_productions")
 }
 
@@ -428,6 +450,7 @@ model MouldBreakage {
   updatedAt       DateTime     @updatedAt
   deletedAt       DateTime?
 
+  @@index([deletedAt, breakageDate])
   @@map("mould_breakages")
 }
 
@@ -445,6 +468,7 @@ model ElectricityReading {
   updatedAt       DateTime     @updatedAt
   deletedAt       DateTime?
 
+  @@index([deletedAt, readingDate])
   @@map("electricity_readings")
 }
 
@@ -472,6 +496,9 @@ model Quotation {
   items           QuotationItem[]
   orders          Order[]
 
+  @@index([deletedAt, date])
+  @@index([status])
+  @@index([partyId])
   @@map("quotations")
 }
 
@@ -511,6 +538,9 @@ model Order {
   items             OrderItem[]
   challans          DeliveryChallan[]
 
+  @@index([deletedAt, orderDate])
+  @@index([status])
+  @@index([partyId])
   @@map("orders")
 }
 
@@ -562,6 +592,8 @@ model DeliveryChallan {
   vehicles            ChallanVehicle[]
   items               ChallanItem[]
 
+  @@index([deletedAt, date])
+  @@index([partyId])
   @@map("delivery_challans")
 }
 
@@ -597,6 +629,14 @@ model Staff {
   id              String           @id @default(cuid())
   name            String
   phone           String?
+  aadharNumber    String?
+  aadharPhotoUrl  String?
+  pan             String?
+  panPhotoUrl     String?
+  bankPassbookPhotoUrl String?
+  bankName        String?
+  accountNumber   String?
+  ifscCode        String?
   role            String           @default("Worker")
   salaryType      String           @default("DAILY") // DAILY or MONTHLY
   dailyRate       Decimal          @default(0.00) @db.Decimal(10, 2)
@@ -632,6 +672,8 @@ model Attendance {
 
   staff           Staff            @relation(fields: [staffId], references: [id])
 
+  @@index([deletedAt, date])
+  @@index([staffId])
   @@map("attendance")
 }
 
@@ -653,6 +695,7 @@ model FactoryRental {
   updatedAt       DateTime     @updatedAt
   deletedAt       DateTime?
 
+  @@index([deletedAt, rentalDate])
   @@map("factory_rentals")
 }
 
@@ -674,6 +717,7 @@ model FactoryMaintenance {
   updatedAt       DateTime     @updatedAt
   deletedAt       DateTime?
 
+  @@index([deletedAt, maintenanceDate])
   @@map("factory_maintenance")
 }
 
@@ -691,6 +735,8 @@ model ItemIssue {
   updatedAt       DateTime     @updatedAt
   deletedAt       DateTime?
 
+  @@index([deletedAt, issueDate])
+  @@index([status])
   @@map("item_issues")
 }
 
@@ -714,6 +760,8 @@ model SubContractorLedger {
 
   subContractor   Party        @relation(fields: [subContractorId], references: [id])
 
+  @@index([deletedAt, date])
+  @@index([subContractorId])
   @@map("sub_contractor_ledger")
 }
 
@@ -732,6 +780,7 @@ model DailyExpense {
   updatedAt       DateTime     @updatedAt
   deletedAt       DateTime?
 
+  @@index([deletedAt, expenseDate])
   @@map("daily_expenses")
 }
 
@@ -747,6 +796,7 @@ model CashGiven {
   updatedAt       DateTime     @updatedAt
   deletedAt       DateTime?
 
+  @@index([deletedAt, givenDate])
   @@map("cash_given")
 }
 
@@ -865,6 +915,8 @@ model Site {
   runningBills          RunningBill[]
   testingReports        TestingReport[]
 
+  @@index([deletedAt, status])
+  @@index([deletedAt, createdAt])
   @@map("sites")
 }
 
@@ -887,6 +939,7 @@ model SiteMilestone {
   site            Site            @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
   @@unique([siteId, milestoneNumber])
+  @@index([deletedAt, siteId, date])
   @@map("site_milestones")
 }
 
@@ -914,6 +967,7 @@ model SitePurchase {
   site            Site               @relation(fields: [siteId], references: [id], onDelete: Cascade)
   items           SitePurchaseItem[]
 
+  @@index([deletedAt, siteId, date])
   @@map("site_purchases")
 }
 
@@ -949,6 +1003,7 @@ model SiteInventory {
   site            Site         @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
   @@unique([siteId, itemName])
+  @@index([deletedAt, siteId])
   @@map("site_inventories")
 }
 
@@ -960,6 +1015,13 @@ model Contractor {
   phone           String?
   address         String?
   pan             String?
+  panPhotoUrl     String?
+  aadharNumber    String?
+  aadharPhotoUrl  String?
+  bankPassbookPhotoUrl String?
+  bankName        String?
+  accountNumber   String?
+  ifscCode        String?
   gstin           String?
   defaultRate     Decimal        @default(0.00) @db.Decimal(12, 2)
   totalMeasured   Decimal        @default(0.00) @db.Decimal(15, 2)
@@ -974,6 +1036,7 @@ model Contractor {
   measurements    Measurement[]
   payments        SitePayment[]
 
+  @@index([deletedAt, type, name])
   @@map("contractors")
 }
 
@@ -1007,6 +1070,8 @@ model Measurement {
   site              Site            @relation(fields: [siteId], references: [id], onDelete: Cascade)
   contractor        Contractor      @relation(fields: [contractorId], references: [id])
 
+  @@index([deletedAt, siteId, date])
+  @@index([contractorId])
   @@map("measurements")
 }
 
@@ -1034,6 +1099,9 @@ model SitePayment {
   site            Site           @relation(fields: [siteId], references: [id], onDelete: Cascade)
   contractor      Contractor?    @relation(fields: [contractorId], references: [id], onDelete: SetNull)
 
+  @@index([deletedAt, siteId, createdAt])
+  @@index([contractorId])
+  @@index([isApproved])
   @@map("site_payments")
 }
 
@@ -1052,6 +1120,7 @@ model Vehicle {
 
   logs            VehicleLog[]
 
+  @@index([deletedAt, isActive])
   @@map("vehicles")
 }
 
@@ -1079,6 +1148,8 @@ model VehicleLog {
 
   vehicle         Vehicle            @relation(fields: [vehicleId], references: [id])
 
+  @@index([deletedAt, vehicleId, date])
+  @@index([siteId])
   @@map("vehicle_logs")
 }
 
@@ -1101,6 +1172,7 @@ model SiteMaintenance {
 
   site            Site         @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, date])
   @@map("site_maintenances")
 }
 
@@ -1123,6 +1195,7 @@ model SiteRental {
 
   site            Site         @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, fromDate])
   @@map("site_rentals")
 }
 
@@ -1142,6 +1215,7 @@ model SiteExpense {
 
   site            Site            @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, date])
   @@map("site_expenses")
 }
 
@@ -1162,6 +1236,7 @@ model WaterTanker {
 
   site            Site        @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, date])
   @@map("water_tankers")
 }
 
@@ -1183,6 +1258,9 @@ model SiteTransfer {
   fromSite        Site             @relation("TransferFrom", fields: [fromSiteId], references: [id])
   toSite          Site             @relation("TransferTo", fields: [toSiteId], references: [id])
 
+  @@index([deletedAt, date])
+  @@index([fromSiteId])
+  @@index([toSiteId])
   @@map("site_transfers")
 }
 
@@ -1202,6 +1280,7 @@ model MachineWorkLog {
 
   site            Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, date])
   @@map("machine_work_logs")
 }
 
@@ -1220,6 +1299,8 @@ model MachineDieselLog {
   updatedAt       DateTime @updatedAt
   deletedAt       DateTime?
 
+  @@index([deletedAt, date])
+  @@index([machineName])
   @@map("machine_diesel_logs")
 }
 
@@ -1241,6 +1322,7 @@ model BoqItem {
 
   site            Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, boqType])
   @@map("boq_items")
 }
 
@@ -1258,6 +1340,7 @@ model Tender {
   updatedAt            DateTime     @updatedAt
   deletedAt            DateTime?
 
+  @@index([deletedAt, createdAt])
   @@map("tenders")
 }
 
@@ -1274,6 +1357,7 @@ model CompetitorTender {
   updatedAt           DateTime     @updatedAt
   deletedAt           DateTime?
 
+  @@index([deletedAt, createdAt])
   @@map("competitor_tenders")
 }
 
@@ -1288,6 +1372,7 @@ model ClosedTender {
   updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
+  @@index([deletedAt, createdAt])
   @@map("closed_tenders")
 }
 
@@ -1307,6 +1392,8 @@ model SiteIssue {
   updatedAt       DateTime    @updatedAt
   deletedAt       DateTime?
 
+  @@index([deletedAt, issueDate])
+  @@index([deletedAt, status])
   @@map("site_issues")
 }
 
@@ -1325,6 +1412,7 @@ model Obstruction {
 
   site            Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, date])
   @@map("obstructions")
 }
 
@@ -1344,6 +1432,7 @@ model SiteLetter {
 
   site                Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, date])
   @@map("site_letters")
 }
 
@@ -1363,6 +1452,7 @@ model Apg {
 
   site            Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, issueDate])
   @@map("apgs")
 }
 
@@ -1381,6 +1471,7 @@ model BankCommunication {
 
   site            Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, date])
   @@map("bank_communications")
 }
 
@@ -1403,6 +1494,7 @@ model RunningBill {
 
   site            Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, date])
   @@map("running_bills")
 }
 
@@ -1424,6 +1516,144 @@ model TestingReport {
 
   site            Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
 
+  @@index([deletedAt, siteId, submissionDate])
   @@map("testing_reports")
+}
+
+model PurchaseBill {
+  id              String       @id @default(cuid())
+  partyId         String?
+  partyName       String
+  billNumber      String?
+  billDate        DateTime
+  totalAmount     Decimal      @default(0.00) @db.Decimal(15, 2)
+  items           Json?
+  paymentMode     String?      @default("BANK")
+  photoUrl        String?
+  remarks         String?      @db.Text
+  createdBy       String?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  deletedAt       DateTime?
+
+  @@index([billDate])
+  @@index([partyName])
+  @@index([deletedAt, billDate])
+  @@map("purchase_bills")
+}
+
+model PaymentTransaction {
+  id               String    @id @default(cuid())
+  date             DateTime  @default(now())
+  partyName        String
+  type             String    @default("INWARD_RECEIPT") // INWARD_RECEIPT | OUTWARD_PAYMENT | ADVANCE_GIVEN | ADVANCE_RECEIVED
+  category         String    @default("CLIENT_PAYMENT")
+  amount           Decimal   @db.Decimal(15, 2)
+  paymentMode      String    @default("BANK")
+  referenceNo      String?
+  quotationRef     String?
+  orderRef         String?
+  rateExFactory    Decimal?  @db.Decimal(12, 2)
+  transportCharges Decimal?  @db.Decimal(12, 2)
+  gstAmount        Decimal?  @db.Decimal(12, 2)
+  remarks          String?   @db.Text
+  status           String    @default("COMPLETED")
+
+  createdBy        String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  deletedAt        DateTime?
+
+  @@index([deletedAt, date])
+  @@index([category])
+  @@index([type])
+  @@index([partyName])
+  @@map("payment_transactions")
+}
+
+model GstBill {
+  id              String    @id @default(cuid())
+  invoiceNo       String
+  invoiceDate     DateTime  @default(now())
+  partyName       String
+  billFromName    String?
+  billFromGstin   String?
+  billFromAddress String?   @db.Text
+  billFromPhone   String?
+  billToGstin     String?
+  billToAddress   String?   @db.Text
+  billToPhone     String?
+  billType        String    @default("OUTWARD_SALE") // OUTWARD_SALE | INWARD_PURCHASE
+  itemDescription String?
+  quantity        Decimal?  @db.Decimal(12, 2)
+  unit            String?
+  unitRate        Decimal?  @db.Decimal(12, 2)
+  taxableAmount   Decimal   @db.Decimal(15, 2)
+  gstRate         Decimal   @default(18.00) @db.Decimal(5, 2)
+  gstAmount       Decimal   @db.Decimal(15, 2)
+  totalAmount     Decimal   @db.Decimal(15, 2)
+  paymentMode     String    @default("BANK")
+  hsnCode         String?
+  vehicleNo       String?
+  remarks         String?   @db.Text
+
+  createdBy       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  @@index([deletedAt, invoiceDate])
+  @@index([billType])
+  @@index([partyName])
+  @@map("gst_bills")
+}
+
+model StoreConsumable {
+  id             String               @id @default(cuid())
+  name           String
+  nameHindi      String?
+  category       String               @default("CONSUMABLES") // SAFETY_PPE | STORE_TOOLS | CONSUMABLES
+  unit           String               @default("Nos")
+  totalInward    Decimal              @default(0.00) @db.Decimal(12, 2)
+  totalIssued    Decimal              @default(0.00) @db.Decimal(12, 2)
+  currentStock   Decimal              @default(0.00) @db.Decimal(12, 2)
+  minStock       Decimal              @default(0.00) @db.Decimal(12, 2)
+  avgCostPerUnit Decimal              @default(0.00) @db.Decimal(12, 2)
+  lastInwardDate DateTime?
+  lastIssuedDate DateTime?
+  notes          String?              @db.Text
+
+  createdBy      String?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+  deletedAt      DateTime?
+
+  issueLogs      ConsumableIssueLog[]
+
+  @@index([deletedAt, name])
+  @@index([category])
+  @@map("store_consumables")
+}
+
+model ConsumableIssueLog {
+  id           String          @id @default(cuid())
+  consumableId String
+  itemName     String
+  issuedTo     String
+  quantity     Decimal         @db.Decimal(12, 2)
+  unit         String          @default("Nos")
+  date         DateTime        @default(now())
+  purpose      String?         @db.Text
+
+  createdBy    String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  deletedAt    DateTime?
+
+  consumable   StoreConsumable @relation(fields: [consumableId], references: [id], onDelete: Cascade)
+
+  @@index([consumableId])
+  @@index([deletedAt, date])
+  @@map("consumable_issue_logs")
 }
 

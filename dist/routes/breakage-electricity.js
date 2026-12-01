@@ -9,6 +9,7 @@ const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const daily_production_1 = require("./daily-production");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const mouldBreakageSchema = zod_1.z.object({
     breakageDate: zod_1.z.string().optional(),
@@ -34,10 +35,11 @@ const electricityReadingSchema = zod_1.z.object({
 // ==========================================
 // 1. MOULD BREAKAGE ENDPOINTS
 // ==========================================
-// GET /api/breakage-electricity/breakage - List breakage logs
+// GET /api/breakage-electricity/breakage - List paginated breakage logs
 router.get('/breakage', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { category, startDate, endDate, search } = req.query;
+        const { category, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(category ? { mouldCategory: String(category) } : {}),
@@ -52,20 +54,27 @@ router.get('/breakage', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
             ...(search
                 ? {
                     OR: [
-                        { mouldName: { contains: String(search) } },
-                        { mouldCategory: { contains: String(search) } },
-                        { remarks: { contains: String(search) } },
+                        { mouldName: { contains: search } },
+                        { mouldCategory: { contains: search } },
+                        { remarks: { contains: search } },
                     ],
                 }
                 : {}),
         };
-        const breakages = await prisma_1.default.mouldBreakage.findMany({
-            where,
-            orderBy: { breakageDate: 'desc' },
-        });
+        const [breakages, total] = await Promise.all([
+            prisma_1.default.mouldBreakage.findMany({
+                where,
+                orderBy: { breakageDate: 'desc' },
+                skip,
+                take: limit,
+            }),
+            prisma_1.default.mouldBreakage.count({ where }),
+        ]);
         return res.json({
             success: true,
             data: breakages,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {
@@ -291,8 +300,10 @@ router.get('/electricity/latest', auth_1.requireAuth, (0, auth_1.requirePermissi
 router.get('/electricity', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
+            ...(search ? { meterNumber: { contains: search } } : {}),
             ...(startDate || endDate
                 ? {
                     readingDate: {
@@ -302,13 +313,20 @@ router.get('/electricity', auth_1.requireAuth, (0, auth_1.requirePermission)('ca
                 }
                 : {}),
         };
-        const readings = await prisma_1.default.electricityReading.findMany({
-            where,
-            orderBy: { readingDate: 'desc' },
-        });
+        const [readings, total] = await Promise.all([
+            prisma_1.default.electricityReading.findMany({
+                where,
+                orderBy: { readingDate: 'desc' },
+                skip,
+                take: limit,
+            }),
+            prisma_1.default.electricityReading.count({ where }),
+        ]);
         return res.json({
             success: true,
             data: readings,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {

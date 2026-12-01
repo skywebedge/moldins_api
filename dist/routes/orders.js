@@ -8,6 +8,8 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
+const productGradeSync_1 = require("../utils/productGradeSync");
 const router = express_1.default.Router();
 const orderItemSchema = zod_1.z.object({
     productId: zod_1.z.string().min(1, 'उत्पाद चुनना आवश्यक है (Product is required)'),
@@ -26,10 +28,11 @@ const orderSchema = zod_1.z.object({
     status: zod_1.z.nativeEnum(client_1.OrderStatus).default(client_1.OrderStatus.PENDING),
     items: zod_1.z.array(orderItemSchema).min(1, 'कम से कम एक आइटम आवश्यक है'),
 });
-// GET /api/orders - List orders with delivery summary
+// GET /api/orders - List paginated orders with delivery summary
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { partyId, status, search, startDate, endDate } = req.query;
+        const { partyId, status, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(partyId ? { partyId: String(partyId) } : {}),
@@ -45,38 +48,50 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             ...(search
                 ? {
                     OR: [
-                        { orderNo: { contains: String(search) } },
-                        { party: { name: { contains: String(search) } } },
+                        { orderNo: { contains: search } },
+                        { party: { name: { contains: search } } },
                     ],
                 }
                 : {}),
         };
-        const orders = await prisma_1.default.order.findMany({
-            where,
-            orderBy: { orderDate: 'desc' },
-            include: {
-                party: {
-                    select: { id: true, name: true, nameHindi: true, phone: true, address: true },
-                },
-                quotation: {
-                    select: { id: true, quotationNo: true },
-                },
-                items: {
-                    include: {
-                        product: {
-                            select: { id: true, name: true, code: true, unit: true, size: true, grade: true, currentStock: true },
+        const [orders, total] = await Promise.all([
+            prisma_1.default.order.findMany({
+                where,
+                orderBy: { orderDate: 'desc' },
+                skip,
+                take: limit,
+                include: {
+                    party: {
+                        select: { id: true, name: true, nameHindi: true, phone: true, address: true },
+                    },
+                    quotation: {
+                        select: { id: true, quotationNo: true },
+                    },
+                    items: {
+                        include: {
+                            product: {
+                                select: { id: true, name: true, code: true, unit: true, size: true, grade: true, currentStock: true },
+                            },
                         },
                     },
+                    challans: {
+                        where: { deletedAt: null },
+                        select: { id: true, challanNo: true, date: true, totalAmount: true },
+                    },
                 },
-                challans: {
-                    where: { deletedAt: null },
-                    select: { id: true, challanNo: true, date: true, totalAmount: true },
-                },
-            },
-        });
+            }),
+            prisma_1.default.order.count({ where }),
+        ]);
+        const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(orders.flatMap((o) => o.items.map((it) => it.productId)));
+        const syncedOrders = orders.map((o) => ({
+            ...o,
+            items: (0, productGradeSync_1.applyGradeMapToLineItems)(o.items, gradeMap),
+        }));
         return res.json({
             success: true,
-            data: orders,
+            data: syncedOrders,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {
@@ -120,9 +135,20 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 error: 'ऑर्डर नहीं मिला (Order not found)',
             });
         }
+        const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)([
+            ...order.items.map((it) => it.productId),
+            ...order.challans.flatMap((c) => c.items.map((it) => it.productId)),
+        ]);
         return res.json({
             success: true,
-            data: order,
+            data: {
+                ...order,
+                items: (0, productGradeSync_1.applyGradeMapToLineItems)(order.items, gradeMap),
+                challans: order.challans.map((c) => ({
+                    ...c,
+                    items: (0, productGradeSync_1.applyGradeMapToLineItems)(c.items, gradeMap),
+                })),
+            },
         });
     }
     catch (error) {

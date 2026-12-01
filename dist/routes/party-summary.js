@@ -10,10 +10,25 @@ const router = express_1.default.Router();
 // GET /api/party-summary - Per party Inward, Outward, P&L, GST, Cash vs Credit
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { partyId, period } = req.query;
+        const { partyId, period, fromDate, toDate } = req.query;
         let dateFilterEntryDate = {};
         let dateFilterDate = {};
-        if (period && period !== 'ALL') {
+        if (fromDate || toDate) {
+            dateFilterEntryDate.entryDate = {};
+            dateFilterDate.date = {};
+            if (fromDate) {
+                const start = new Date(String(fromDate));
+                dateFilterEntryDate.entryDate.gte = start;
+                dateFilterDate.date.gte = start;
+            }
+            if (toDate) {
+                const end = new Date(String(toDate));
+                end.setHours(23, 59, 59, 999);
+                dateFilterEntryDate.entryDate.lte = end;
+                dateFilterDate.date.lte = end;
+            }
+        }
+        else if (period && period !== 'ALL') {
             const now = new Date();
             let startDate = null;
             let endDate = null;
@@ -84,14 +99,18 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             // Quotations count
             const partyQuotes = quotations.filter((q) => q.partyId === p.id);
             const quotedTotal = partyQuotes.reduce((sum, q) => sum + Number(q.totalAmount || 0), 0);
-            // Profit / Net Margin Estimate: Outward - Inward
-            const netPnL = outwardTotal - inwardTotal;
             const currentBalance = p.type === 'SUB_CONTRACTOR' ? contractorBalance : Number(p.currentBalance || 0);
+            // Paid Out calculation
+            const paidOut = p.type === 'SUB_CONTRACTOR'
+                ? contractorPaidTotal
+                : p.type === 'CLIENT'
+                    ? cashOutward
+                    : inwardTotal;
             return {
                 id: p.id,
                 name: p.name,
                 nameHindi: p.nameHindi,
-                type: p.type, // CLIENT, SUPPLIER, SUB_CONTRACTOR
+                type: p.type,
                 phone: p.phone,
                 gstin: p.gstin || 'Unregistered',
                 address: p.address,
@@ -100,12 +119,13 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 cashOutward,
                 creditOutward,
                 quotedTotal,
-                netPnL,
+                contractorPaidTotal,
+                paidOut,
+                netPnL: outwardTotal - inwardTotal,
                 currentBalance,
                 transactionCount: inwardItems.length + outwardItems.length + contractorItems.length,
             };
         });
-        // Overall totals
         const totalInwardAll = partySummaryList.reduce((sum, p) => sum + p.inwardAmount, 0);
         const totalOutwardAll = partySummaryList.reduce((sum, p) => sum + p.outwardAmount, 0);
         const totalCreditOutstanding = partySummaryList.reduce((sum, p) => sum + p.creditOutward, 0);
@@ -129,29 +149,47 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
 router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { id } = req.params;
+        const { fromDate, toDate } = req.query;
         const party = await prisma_1.default.party.findUnique({
             where: { id },
         });
         if (!party || party.deletedAt) {
-            return res.status(404).json({ success: false, message: 'Party nahi mili' });
+            return res.status(404).json({ success: false, message: 'Party not found' });
+        }
+        let dateFilterEntryDate = {};
+        let dateFilterDate = {};
+        if (fromDate || toDate) {
+            dateFilterEntryDate.entryDate = {};
+            dateFilterDate.date = {};
+            if (fromDate) {
+                const start = new Date(String(fromDate));
+                dateFilterEntryDate.entryDate.gte = start;
+                dateFilterDate.date.gte = start;
+            }
+            if (toDate) {
+                const end = new Date(String(toDate));
+                end.setHours(23, 59, 59, 999);
+                dateFilterEntryDate.entryDate.lte = end;
+                dateFilterDate.date.lte = end;
+            }
         }
         // Aggregate inward purchases from MaterialEntry
         const materialEntries = await prisma_1.default.materialEntry.findMany({
-            where: { supplierId: party.id, deletedAt: null },
+            where: { supplierId: party.id, deletedAt: null, ...dateFilterEntryDate },
             include: { rawMaterial: true },
             orderBy: { entryDate: 'desc' },
         });
         let inwardTotal = materialEntries.reduce((sum, m) => sum + Number(m.amount || 0), 0);
         // Aggregate outward sales from DeliveryChallan
         const deliveryChallans = await prisma_1.default.deliveryChallan.findMany({
-            where: { partyId: party.id, deletedAt: null },
+            where: { partyId: party.id, deletedAt: null, ...dateFilterDate },
             include: { items: { include: { product: true } } },
             orderBy: { date: 'desc' },
         });
         const outwardTotal = deliveryChallans.reduce((sum, c) => sum + Number(c.totalAmount || 0), 0);
         // Sub-contractor ledger entries
         const subContractorLedgers = await prisma_1.default.subContractorLedger.findMany({
-            where: { subContractorId: party.id, deletedAt: null },
+            where: { subContractorId: party.id, deletedAt: null, ...dateFilterDate },
             orderBy: { date: 'desc' },
         });
         const contractorWorkTotal = subContractorLedgers.reduce((sum, s) => sum + Number(s.workAmount || 0), 0);
@@ -162,6 +200,87 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
         }
         const netPnL = outwardTotal - inwardTotal;
         const currentBalance = party.type === 'SUB_CONTRACTOR' ? contractorBalance : Number(party.currentBalance || 0);
+        const cashOutward = deliveryChallans
+            .filter((c) => c.paymentMode === 'CASH')
+            .reduce((sum, c) => sum + Number(c.totalAmount || 0), 0);
+        const paidOut = party.type === 'SUB_CONTRACTOR'
+            ? contractorPaidTotal
+            : party.type === 'CLIENT'
+                ? cashOutward
+                : inwardTotal;
+        const unifiedEntries = [];
+        for (const m of materialEntries) {
+            const d = new Date(m.entryDate);
+            const dateStr = d.toISOString().split('T')[0];
+            const monthStr = dateStr.slice(0, 7);
+            const amt = Number(m.amount || 0);
+            unifiedEntries.push({
+                id: m.id,
+                date: dateStr,
+                month: monthStr,
+                type: 'Material Inward',
+                refNo: m.challanNo || '—',
+                description: `${m.rawMaterial?.name || 'Raw Material'} (${m.quantity} ${m.rawMaterial?.unit || ''})`,
+                amountBilled: amt,
+                amountPaid: 0,
+                balanceDue: amt,
+            });
+        }
+        for (const c of deliveryChallans) {
+            const d = new Date(c.date);
+            const dateStr = d.toISOString().split('T')[0];
+            const monthStr = dateStr.slice(0, 7);
+            const amt = Number(c.totalAmount || 0);
+            const isCash = c.paymentMode === 'CASH';
+            unifiedEntries.push({
+                id: c.id,
+                date: dateStr,
+                month: monthStr,
+                type: 'Delivery Challan',
+                refNo: c.challanNo,
+                description: `Challan Dispatch (${c.paymentMode})`,
+                amountBilled: amt,
+                amountPaid: isCash ? amt : 0,
+                balanceDue: isCash ? 0 : amt,
+            });
+        }
+        for (const s of subContractorLedgers) {
+            const d = new Date(s.date);
+            const dateStr = d.toISOString().split('T')[0];
+            const monthStr = dateStr.slice(0, 7);
+            const workAmt = Number(s.workAmount || 0);
+            const paidAmt = Number(s.paidAmount || 0);
+            unifiedEntries.push({
+                id: s.id,
+                date: dateStr,
+                month: monthStr,
+                type: 'Sub Contractor Work',
+                refNo: s.itemWork,
+                description: `Work: ${s.itemWork} (${s.quantity} units @ ₹${s.rate})`,
+                amountBilled: workAmt,
+                amountPaid: paidAmt,
+                balanceDue: workAmt - paidAmt,
+            });
+        }
+        // Sort date-wise descending
+        unifiedEntries.sort((a, b) => b.date.localeCompare(a.date));
+        // Construct Month-wise Aggregation
+        const monthMap = new Map();
+        for (const entry of unifiedEntries) {
+            const existing = monthMap.get(entry.month) || {
+                month: entry.month,
+                amountBilled: 0,
+                amountPaid: 0,
+                balanceDue: 0,
+                count: 0,
+            };
+            existing.amountBilled += entry.amountBilled;
+            existing.amountPaid += entry.amountPaid;
+            existing.balanceDue += entry.balanceDue;
+            existing.count += 1;
+            monthMap.set(entry.month, existing);
+        }
+        const monthWiseEntries = Array.from(monthMap.values()).sort((a, b) => b.month.localeCompare(a.month));
         return res.json({
             success: true,
             data: {
@@ -176,11 +295,14 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 outwardAmount: outwardTotal,
                 contractorWorkTotal,
                 contractorPaidTotal,
+                paidOut,
                 netPnL,
                 currentBalance,
                 materialEntries,
                 deliveryChallans,
                 subContractorLedgers,
+                unifiedEntries,
+                monthWiseEntries,
             },
         });
     }

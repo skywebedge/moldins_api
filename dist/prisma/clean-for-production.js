@@ -39,6 +39,11 @@ async function cleanForProduction() {
         'factoryMaintenance',
         'itemIssue',
         'subContractorLedger',
+        'purchaseBill',
+        'paymentTransaction',
+        'gstBill',
+        'consumableIssueLog',
+        'storeConsumable',
         // 3. Civil Site Operations & Tenders
         'testingReport',
         'runningBill',
@@ -85,6 +90,20 @@ async function cleanForProduction() {
         catch (err) {
             console.warn(`! Note on ${modelName}:`, err.message);
         }
+    }
+    // Reset auto-increment counters (for any table with AUTO_INCREMENT column)
+    try {
+        const aiTables = await prisma_1.default.$queryRawUnsafe(`SELECT TABLE_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND EXTRA LIKE '%auto_increment%'`);
+        for (const row of aiTables) {
+            const tbl = String(row.TABLE_NAME || '');
+            if (tbl && !['users', 'settings', 'material_categories'].includes(tbl)) {
+                await prisma_1.default.$executeRawUnsafe(`ALTER TABLE \`${tbl}\` AUTO_INCREMENT = 1;`);
+            }
+        }
+        console.log('✓ Verified / reset AUTO_INCREMENT counters on cleaned tables');
+    }
+    catch (err) {
+        console.warn('! Auto-increment reset check:', err.message);
     }
     // Re-enable foreign key checks
     await prisma_1.default.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 1;');

@@ -6,69 +6,148 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const productGradeSync_1 = require("../utils/productGradeSync");
 const router = express_1.default.Router();
 // GET /api/factory-reports/all - Aggregated factory reports data
 router.get('/all', auth_1.requireAuth, (0, auth_1.requirePermission)('canViewReports'), async (_req, res) => {
     try {
-        const [productions, products, rawMaterials, breakages, electricity, subContracts, challans, parties,] = await Promise.all([
-            prisma_1.default.dailyProduction.findMany({
-                where: { deletedAt: null },
-                include: { product: true },
-                orderBy: { productionDate: 'desc' },
-                take: 50,
-            }),
+        // Execute in 3 controlled batches to prevent connection pool starvation (max 3 connections at once)
+        const [products, rawMaterials, parties] = await Promise.all([
             prisma_1.default.product.findMany({
                 where: { deletedAt: null },
+                select: {
+                    id: true,
+                    name: true,
+                    code: true,
+                    grade: true,
+                    currentStock: true,
+                    minStock: true,
+                    unit: true,
+                    sellingPrice: true,
+                },
                 orderBy: { name: 'asc' },
+                take: 100,
             }),
             prisma_1.default.rawMaterial.findMany({
                 where: { deletedAt: null },
+                select: {
+                    id: true,
+                    name: true,
+                    nameHindi: true,
+                    category: true,
+                    currentStock: true,
+                    minStock: true,
+                    unit: true,
+                    avgPurchaseRate: true,
+                },
                 orderBy: { name: 'asc' },
+                take: 100,
+            }),
+            prisma_1.default.party.findMany({
+                where: { deletedAt: null },
+                select: { id: true, name: true, type: true, phone: true },
+                orderBy: { name: 'asc' },
+                take: 100,
+            }),
+        ]);
+        const [productions, breakages, electricity] = await Promise.all([
+            prisma_1.default.dailyProduction.findMany({
+                where: { deletedAt: null },
+                include: {
+                    product: {
+                        select: { id: true, name: true, code: true, grade: true },
+                    },
+                },
+                orderBy: { productionDate: 'desc' },
+                take: 100,
             }),
             prisma_1.default.mouldBreakage.findMany({
                 where: { deletedAt: null },
                 orderBy: { breakageDate: 'desc' },
-                take: 50,
+                take: 100,
             }),
             prisma_1.default.electricityReading.findMany({
                 where: { deletedAt: null },
                 orderBy: { readingDate: 'desc' },
-                take: 50,
+                take: 100,
             }),
+        ]);
+        const [subContracts, challans] = await Promise.all([
             prisma_1.default.subContractorLedger.findMany({
                 where: { deletedAt: null },
-                include: { subContractor: true },
+                include: {
+                    subContractor: {
+                        select: { id: true, name: true },
+                    },
+                },
                 orderBy: { date: 'desc' },
-                take: 50,
+                take: 100,
             }),
             prisma_1.default.deliveryChallan.findMany({
                 where: { deletedAt: null },
-                include: { party: true, items: { include: { product: true } }, vehicles: true },
+                include: {
+                    party: {
+                        select: { id: true, name: true },
+                    },
+                    items: {
+                        include: {
+                            product: {
+                                select: { id: true, name: true, code: true, grade: true },
+                            },
+                        },
+                    },
+                    vehicles: true,
+                },
                 orderBy: { date: 'desc' },
-                take: 50,
-            }),
-            prisma_1.default.party.findMany({
-                where: { deletedAt: null },
-                orderBy: { name: 'asc' },
+                take: 100,
             }),
         ]);
-        return res.json({
+        const allProductIds = [
+            ...products.map((p) => p.id),
+            ...productions.map((p) => p.productId),
+            ...challans.flatMap((c) => c.items.map((it) => it.productId)),
+        ];
+        const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(allProductIds);
+        const syncedProducts = products.map((p) => ({
+            ...p,
+            grade: gradeMap.get(p.id) || p.grade,
+        }));
+        const syncedProductions = productions.map((p) => ({
+            ...p,
+            product: p.product
+                ? { ...p.product, grade: gradeMap.get(p.product.id) || p.product.grade }
+                : p.product,
+        }));
+        const syncedChallans = challans.map((c) => ({
+            ...c,
+            items: c.items.map((it) => ({
+                ...it,
+                product: it.product
+                    ? { ...it.product, grade: gradeMap.get(it.product.id) || it.product.grade }
+                    : it.product,
+            })),
+        }));
+        return res.status(200).json({
             success: true,
             data: {
-                productions,
-                products,
+                productions: syncedProductions,
+                products: syncedProducts,
                 rawMaterials,
                 breakages,
                 electricity,
                 subContracts,
-                challans,
+                challans: syncedChallans,
                 parties,
             },
         });
     }
     catch (error) {
         console.error('Error fetching factory reports:', error);
-        return res.status(500).json({ success: false, error: error.message });
+        return res.status(500).json({
+            success: false,
+            message: error.message || 'Failed to fetch factory reports',
+            error: error.message,
+        });
     }
 });
 exports.default = router;

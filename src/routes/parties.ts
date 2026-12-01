@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { PartyType, AuditAction, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requireRole } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -19,10 +20,11 @@ const partySchema = z.object({
   creditLimit: z.union([z.number(), z.string()]).default(0),
 });
 
-// GET /api/parties - List parties
+// GET /api/parties - List paginated parties
 router.get('/', requireAuth, async (req: Request, res: Response) => {
   try {
-    const { type, search } = req.query;
+    const { type } = req.query;
+    const { page, limit, skip, search } = parsePagination(req.query);
 
     let targetType: PartyType | undefined = undefined;
     if (type) {
@@ -44,24 +46,30 @@ router.get('/', requireAuth, async (req: Request, res: Response) => {
       ...(search
         ? {
             OR: [
-              { name: { contains: String(search) } },
-              { nameHindi: { contains: String(search) } },
-              { phone: { contains: String(search) } },
-              { gstin: { contains: String(search) } },
+              { name: { contains: search } },
+              { nameHindi: { contains: search } },
+              { phone: { contains: search } },
+              { gstin: { contains: search } },
             ],
           }
         : {}),
     };
 
-    const parties = await prisma.party.findMany({
-      where,
-      orderBy: { name: 'asc' },
-    });
+    const [parties, total] = await Promise.all([
+      prisma.party.findMany({
+        where,
+        orderBy: { name: 'asc' },
+        skip,
+        take: limit,
+      }),
+      prisma.party.count({ where }),
+    ]);
 
     return res.json({
       success: true,
       data: parties,
-      total: parties.length,
+      total,
+      pagination: buildPaginationMeta(page, limit, total),
     });
   } catch (error: any) {
     console.error('Error fetching parties:', error);

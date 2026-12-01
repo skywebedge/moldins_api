@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -24,7 +25,7 @@ const measurementSchema = z.object({
   isGpsMissing: z.boolean().default(false),
 });
 
-// GET /api/measurements - List measurements with site & contractor details
+// GET /api/measurements - List paginated measurements with site & contractor details
 router.get(
   '/',
   requireAuth,
@@ -32,27 +33,79 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { siteId, contractorId } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
       const user = req.user!;
       const whereClause: Prisma.MeasurementWhereInput = {
         deletedAt: null,
         ...(siteId ? { siteId: String(siteId) } : {}),
         ...(contractorId ? { contractorId: String(contractorId) } : {}),
+        ...(search
+          ? {
+              OR: [
+                { workDescription: { contains: search } },
+                { contractor: { name: { contains: search } } },
+                { contractor: { nameHindi: { contains: search } } },
+                { site: { name: { contains: search } } },
+              ],
+            }
+          : {}),
       };
 
       if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
         whereClause.siteId = { in: user.assignedSiteIds };
       }
 
-      const measurements = await prisma.measurement.findMany({
-        where: whereClause,
-        include: {
-          site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-          contractor: { select: { id: true, name: true, nameHindi: true, type: true, currentBalance: true } },
-        },
-        orderBy: { date: 'desc' },
-      });
+      const [measurements, agg] = await Promise.all([
+        prisma.measurement.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            siteId: true,
+            contractorId: true,
+            date: true,
+            workDescription: true,
+            unit: true,
+            length: true,
+            width: true,
+            height: true,
+            quantity: true,
+            rate: true,
+            amount: true,
+            paymentNow: true,
+            todayBalance: true,
+            cumulativeBalance: true,
+            photoUrl: true,
+            latitude: true,
+            longitude: true,
+            isGpsMissing: true,
+            site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+            contractor: { select: { id: true, name: true, nameHindi: true, type: true, currentBalance: true } },
+          },
+          orderBy: { date: 'desc' },
+        }),
+        prisma.measurement.aggregate({
+          where: whereClause,
+          _sum: { amount: true, quantity: true, paymentNow: true },
+          _count: { id: true },
+        }),
+      ]);
 
-      return res.json({ success: true, data: measurements });
+      const total = agg._count.id;
+
+      return res.json({
+        success: true,
+        data: measurements,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
+        summary: {
+          totalCount: total,
+          totalMeasuredAmount: Number(agg._sum.amount || 0),
+          totalQuantity: Number(agg._sum.quantity || 0),
+          totalPaidNow: Number(agg._sum.paymentNow || 0),
+        },
+      });
     } catch (error: any) {
       console.error('Error fetching measurements:', error);
       return res.status(500).json({ success: false, error: error.message });
@@ -71,8 +124,8 @@ router.get(
       const measurement = await prisma.measurement.findFirst({
         where: { id, deletedAt: null },
         include: {
-          site: true,
-          contractor: true,
+          site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+          contractor: { select: { id: true, name: true, nameHindi: true, type: true, currentBalance: true } },
         },
       });
 

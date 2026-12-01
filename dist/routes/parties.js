@@ -8,6 +8,7 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const partySchema = zod_1.z.object({
     name: zod_1.z.string().min(2, 'पार्टी का नाम कम से कम 2 अक्षरों का हो'),
@@ -21,10 +22,11 @@ const partySchema = zod_1.z.object({
     openingBalance: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     creditLimit: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
 });
-// GET /api/parties - List parties
+// GET /api/parties - List paginated parties
 router.get('/', auth_1.requireAuth, async (req, res) => {
     try {
-        const { type, search } = req.query;
+        const { type } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         let targetType = undefined;
         if (type) {
             const upper = String(type).toUpperCase();
@@ -47,22 +49,28 @@ router.get('/', auth_1.requireAuth, async (req, res) => {
             ...(search
                 ? {
                     OR: [
-                        { name: { contains: String(search) } },
-                        { nameHindi: { contains: String(search) } },
-                        { phone: { contains: String(search) } },
-                        { gstin: { contains: String(search) } },
+                        { name: { contains: search } },
+                        { nameHindi: { contains: search } },
+                        { phone: { contains: search } },
+                        { gstin: { contains: search } },
                     ],
                 }
                 : {}),
         };
-        const parties = await prisma_1.default.party.findMany({
-            where,
-            orderBy: { name: 'asc' },
-        });
+        const [parties, total] = await Promise.all([
+            prisma_1.default.party.findMany({
+                where,
+                orderBy: { name: 'asc' },
+                skip,
+                take: limit,
+            }),
+            prisma_1.default.party.count({ where }),
+        ]);
         return res.json({
             success: true,
             data: parties,
-            total: parties.length,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {

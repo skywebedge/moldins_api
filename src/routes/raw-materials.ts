@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { UserRole, MaterialUnit, AuditAction, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission, requireRole } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -189,10 +190,11 @@ router.delete(
   }
 );
 
-// GET /api/raw-materials - List raw materials
+// GET /api/raw-materials - List paginated raw materials
 router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
   try {
-    const { categoryId, lowStock, search } = req.query;
+    const { categoryId, lowStock } = req.query;
+    const { page, limit, skip, search } = parsePagination(req.query);
 
     const where: Prisma.RawMaterialWhereInput = {
       deletedAt: null,
@@ -200,43 +202,69 @@ router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: 
       ...(search
         ? {
             OR: [
-              { name: { contains: String(search) } },
-              { nameHindi: { contains: String(search) } },
+              { name: { contains: search } },
+              { nameHindi: { contains: search } },
             ],
           }
         : {}),
     };
 
-    const materials = await prisma.rawMaterial.findMany({
-      where,
-      orderBy: { name: 'asc' },
-      include: {
-        category: {
-          select: { id: true, name: true, nameHindi: true },
-        },
-      },
-    });
+    if (lowStock === 'true') {
+      const materials = await prisma.rawMaterial.findMany({
+        where,
+        orderBy: { name: 'asc' },
+        include: { category: { select: { id: true, name: true, nameHindi: true } } },
+      });
+      const transformed = materials
+        .map((m) => {
+          const current = Number(m.currentStock);
+          const min = Number(m.minStock);
+          return { ...m, isLowStock: current < min, currentStockNum: current, minStockNum: min };
+        })
+        .filter((m) => m.isLowStock);
+      const total = transformed.length;
+      const paged = transformed.slice(skip, skip + limit);
+      return res.json({
+        success: true,
+        data: paged,
+        total,
+        lowStockCount: total,
+        pagination: buildPaginationMeta(page, limit, total),
+      });
+    }
 
-    // Check low stock condition: Balance < Minimum
+    const [materials, total] = await Promise.all([
+      prisma.rawMaterial.findMany({
+        where,
+        orderBy: { name: 'asc' },
+        skip,
+        take: limit,
+        include: {
+          category: {
+            select: { id: true, name: true, nameHindi: true },
+          },
+        },
+      }),
+      prisma.rawMaterial.count({ where }),
+    ]);
+
     const transformed = materials.map((m) => {
       const current = Number(m.currentStock);
       const min = Number(m.minStock);
-      const isLowStock = current < min;
       return {
         ...m,
-        isLowStock,
+        isLowStock: current < min,
         currentStockNum: current,
         minStockNum: min,
       };
     });
 
-    const finalResult = lowStock === 'true' ? transformed.filter((m) => m.isLowStock) : transformed;
-
     return res.json({
       success: true,
-      data: finalResult,
-      total: finalResult.length,
+      data: transformed,
+      total,
       lowStockCount: transformed.filter((m) => m.isLowStock).length,
+      pagination: buildPaginationMeta(page, limit, total),
     });
   } catch (error: any) {
     console.error('Error fetching raw materials:', error);

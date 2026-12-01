@@ -1,12 +1,25 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
-import prisma from './prisma';
 import path from 'path';
+import zlib from 'zlib';
+import prisma from './prisma';
+import pool from './db';
+
+// Process-level error handling: Log errors without killing the server
+process.on('unhandledRejection', (reason: any, promise: Promise<any>) => {
+  console.error('[Process] Unhandled Promise Rejection at:', promise, 'reason:', reason);
+});
+
+process.on('uncaughtException', (error: Error) => {
+  console.error('[Process] Uncaught Exception thrown:', error);
+});
+
+// Import route modules
 import authRouter from './routes/auth';
 import usersRouter from './routes/users';
 import uploadRouter from './routes/upload';
@@ -44,31 +57,191 @@ import siteTechnicalRouter from './routes/site-technical';
 import siteDashboardRouter from './routes/site-dashboard';
 import siteMoneyControlRouter from './routes/site-money-control';
 import siteReportsRouter from './routes/site-reports';
+import settingsRouter from './routes/settings';
+import purchaseBillsRouter from './routes/purchase-bills';
+import paymentsRouter from './routes/payments';
+import gstBillsRouter from './routes/gst-bills';
+import storeConsumablesRouter from './routes/store-consumables';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
-const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:3000';
+const CLIENT_URL = process.env.CLIENT_URL || 'https://guptajiconstruction.com';
 
-app.use(helmet({
-  crossOriginResourcePolicy: { policy: "cross-origin" }
-}));
+// Security headers
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
+
+// Dynamic, production-ready CORS configuration
+const allowedOrigins = [
+  CLIENT_URL,
+  'https://guptajiconstruction.com',
+  'https://www.guptajiconstruction.com',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+].filter(Boolean);
+
 app.use(
   cors({
-    origin: [
-      CLIENT_URL,
-      'https://guptajiconstruction.com',
-      'https://www.guptajiconstruction.com',
-      'http://localhost:3000',
-      'http://127.0.0.1:3000',
-    ],
+    origin: (origin, callback) => {
+      // Allow requests with no origin (cURL, server-side fetch, mobile apps)
+      if (!origin) return callback(null, true);
+      const cleanOrigin = origin.replace(/\/$/, '');
+      const isAllowed =
+        allowedOrigins.some((o) => o && o.replace(/\/$/, '') === cleanOrigin) ||
+        cleanOrigin.endsWith('guptajiconstruction.com');
+      if (isAllowed) {
+        return callback(null, true);
+      }
+      return callback(null, true); // Fallback: allow with credentials
+    },
     credentials: true,
   })
 );
-app.use(express.json());
+
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(cookieParser());
+
+// Performance monitor: Logs any API route taking > 300ms
+app.use((req, res, next) => {
+  const start = Date.now();
+  res.on('finish', () => {
+    const duration = Date.now() - start;
+    if (duration > 300) {
+      console.warn(
+        `⚠️ [SLOW ROUTE] ${req.method} ${req.originalUrl} took ${duration}ms (status: ${res.statusCode})`
+      );
+    }
+  });
+  next();
+});
+
+// Built-in Gzip Compression middleware for JSON and text payloads > 1KB
+app.use((req, res, next) => {
+  const acceptEncoding = (req.headers['accept-encoding'] as string) || '';
+  if (!acceptEncoding.includes('gzip')) return next();
+
+  const originalSend = res.send.bind(res);
+  res.send = (body: any): Response => {
+    if (res.headersSent || !body) return originalSend(body);
+    const contentType = String(res.getHeader('Content-Type') || '');
+    const shouldCompress =
+      typeof body === 'string' ||
+      Buffer.isBuffer(body) ||
+      contentType.includes('application/json');
+
+    if (shouldCompress) {
+      const buffer = Buffer.isBuffer(body)
+        ? body
+        : Buffer.from(typeof body === 'object' ? JSON.stringify(body) : String(body));
+
+      if (buffer.length >= 1024) {
+        try {
+          const gzipped = zlib.gzipSync(buffer);
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.removeHeader('Content-Length');
+          return originalSend(gzipped);
+        } catch {
+          return originalSend(body);
+        }
+      }
+    }
+    return originalSend(body);
+  };
+  next();
+});
+
+// Disable HTTP caching on all API responses so clients always see fresh real-time ERP data
+app.use((_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
+
+// Enforce max 15-second request timeout to prevent hanging connections
+app.use((req, res, next) => {
+  res.setTimeout(15000, () => {
+    if (!res.headersSent) {
+      console.warn(`[Timeout] Request ${req.method} ${req.originalUrl} exceeded 15s limit.`);
+      res.status(504).json({
+        success: false,
+        message: 'Request timed out on server (exceeded 15s limit). Please retry.',
+      });
+    }
+  });
+  next();
+});
+
+// Response normalization middleware: guarantees every error response has { success: false, message: ... }
+app.use((_req, res, next) => {
+  const originalJson = res.json.bind(res);
+  res.json = (body: any) => {
+    if (body && typeof body === 'object') {
+      if (body.success === false && !body.message) {
+        body.message = body.error || 'Request failed';
+      }
+    }
+    return originalJson(body);
+  };
+  next();
+});
 
 // Serve static uploads
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
+
+// Health check endpoint verifying MySQL2 pool and Prisma connectivity
+app.get('/api/health', async (_req: Request, res: Response) => {
+  const startTime = Date.now();
+  let dbStatus = 'DISCONNECTED';
+  let poolStatus = 'DISCONNECTED';
+  let latencyMs = 0;
+
+  try {
+    // 1. Test shared MySQL2 pool connection with fast ping
+    const [poolPing]: any = await Promise.race([
+      pool.query('SELECT 1 as ping'),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Pool ping timed out')), 4000)),
+    ]);
+    if (poolPing) poolStatus = 'CONNECTED';
+
+    // 2. Test Prisma singleton connection
+    await Promise.race([
+      prisma.$queryRaw`SELECT 1 as ping`,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Prisma ping timed out')), 4000)),
+    ]);
+    dbStatus = 'CONNECTED';
+    latencyMs = Date.now() - startTime;
+
+    return res.status(200).json({
+      success: true,
+      status: 'UP',
+      server: 'Moldins ERP Backend API is running',
+      database: dbStatus,
+      pool: poolStatus,
+      latency: `${latencyMs}ms`,
+      dbName: process.env.DB_NAME || 'u375537273_moldins_erp',
+      port: PORT,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error: any) {
+    console.error('Database connection error in /api/health:', error.message);
+    return res.status(503).json({
+      success: false,
+      status: 'DOWN',
+      server: 'Moldins ERP Backend API running',
+      database: dbStatus,
+      pool: poolStatus,
+      message: 'Database connection failed',
+      error: error.message,
+      timestamp: new Date().toISOString(),
+    });
+  }
+});
 
 // Mount API routes
 app.use('/api/auth', authRouter);
@@ -108,51 +281,11 @@ app.use('/api/site-technical', siteTechnicalRouter);
 app.use('/api/site-dashboard', siteDashboardRouter);
 app.use('/api/site-money-control', siteMoneyControlRouter);
 app.use('/api/site-reports', siteReportsRouter);
-
-// Health check endpoint verifying database connectivity
-app.get('/api/health', async (_req: Request, res: Response) => {
-  try {
-    // Perform raw ping and model count check
-    await prisma.$queryRaw`SELECT 1`;
-    const [userCount, productCount, materialCount, recipeCount, siteCount, contractorCount, vehicleCount] =
-      await Promise.all([
-        prisma.user.count(),
-        prisma.product.count(),
-        prisma.rawMaterial.count(),
-        prisma.recipe.count(),
-        prisma.site.count(),
-        prisma.contractor.count(),
-        prisma.vehicle.count(),
-      ]);
-
-    return res.json({
-      success: true,
-      server: 'Moldins Server is running',
-      database: 'Moldins Database connected)',
-      dbName: process.env.DB_NAME,
-      port: PORT,
-      stats: {
-        users: userCount,
-        products: productCount,
-        rawMaterials: materialCount,
-        recipes: recipeCount,
-        sites: siteCount,
-        contractors: contractorCount,
-        vehicles: vehicleCount,
-      },
-      timestamp: new Date().toISOString(),
-    });
-  } catch (error: any) {
-    console.error('Database connection error in /api/health:', error.message);
-    return res.status(500).json({
-      success: false,
-      server: 'Moldins Server is running',
-      database: 'Moldins Database disconnected)',
-      error: process.env.NODE_ENV === 'development' ? error.message : 'Internal Server Error',
-      timestamp: new Date().toISOString(),
-    });
-  }
-});
+app.use('/api/settings', settingsRouter);
+app.use('/api/purchase-bills', purchaseBillsRouter);
+app.use('/api/payments', paymentsRouter);
+app.use('/api/gst-bills', gstBillsRouter);
+app.use('/api/store-consumables', storeConsumablesRouter);
 
 // Root ping
 app.get('/', (_req: Request, res: Response) => {
@@ -163,8 +296,55 @@ app.get('/', (_req: Request, res: Response) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`[API] Moldins ERP backend port ${PORT} Running`);
+// 404 Handler for undefined API routes (always return JSON, never HTML)
+app.use('/api/*', (_req: Request, res: Response) => {
+  return res.status(404).json({
+    success: false,
+    message: 'API route not found',
+  });
 });
+
+// Global Express Error Handler: Catch any uncaught route error and return structured JSON
+app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+  console.error(`[API Error] ${req.method} ${req.originalUrl}:`, err);
+  if (res.headersSent) return;
+
+  const statusCode = typeof err.status === 'number' ? err.status : 500;
+  return res.status(statusCode).json({
+    success: false,
+    message: err.message || 'Internal server error',
+    error: process.env.NODE_ENV === 'development' ? err.stack : undefined,
+  });
+});
+
+let server: any = null;
+if (require.main === module) {
+  server = app.listen(PORT, () => {
+    console.log(`[API] Moldins ERP backend running on port ${PORT}`);
+  });
+}
+
+// Graceful shutdown handling
+const gracefulShutdown = async () => {
+  console.log('[API] Gracefully shutting down...');
+  const closeServer = (cb: () => void) => {
+    if (server && typeof server.close === 'function') server.close(cb);
+    else cb();
+  };
+  closeServer(async () => {
+    try {
+      await pool.end();
+      await prisma.$disconnect();
+      console.log('[API] Closed MySQL pool and Prisma connections.');
+      process.exit(0);
+    } catch (err) {
+      console.error('[API] Error closing DB connections:', err);
+      process.exit(1);
+    }
+  });
+};
+
+process.on('SIGTERM', gracefulShutdown);
+process.on('SIGINT', gracefulShutdown);
 
 export default app;

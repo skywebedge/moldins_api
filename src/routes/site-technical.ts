@@ -8,6 +8,7 @@ import {
 import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -32,89 +33,119 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { siteId, boqType } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const whereClause: Prisma.BoqItemWhereInput = {
         deletedAt: null,
         ...(siteId ? { siteId: String(siteId) } : {}),
         ...(boqType ? { boqType: boqType as BoqType } : {}),
+        ...(search
+          ? {
+              OR: [
+                { itemCode: { contains: search } },
+                { description: { contains: search } },
+                { site: { name: { contains: search } } },
+              ],
+            }
+          : {}),
       };
 
-      const items = await prisma.boqItem.findMany({
-        where: whereClause,
-        include: {
-          site: { select: { id: true, name: true, workOrderNo: true, orderValue: true } },
-        },
-        orderBy: [{ itemCode: 'asc' }, { createdAt: 'asc' }],
+      const [pagedItems, allForCompare, groupedTotals] = await Promise.all([
+        prisma.boqItem.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            siteId: true,
+            boqType: true,
+            itemCode: true,
+            description: true,
+            unit: true,
+            quantity: true,
+            rate: true,
+            amount: true,
+            site: { select: { id: true, name: true, workOrderNo: true, orderValue: true } },
+          },
+          orderBy: [{ itemCode: 'asc' }, { createdAt: 'asc' }],
+        }),
+        prisma.boqItem.findMany({
+          where: whereClause,
+          select: {
+            id: true,
+            boqType: true,
+            itemCode: true,
+            description: true,
+            unit: true,
+            quantity: true,
+            rate: true,
+            amount: true,
+          },
+          orderBy: [{ itemCode: 'asc' }, { createdAt: 'asc' }],
+          take: 500,
+        }),
+        prisma.boqItem.groupBy({
+          by: ['boqType'],
+          where: whereClause,
+          _sum: { amount: true },
+          _count: { id: true },
+        }),
+      ]);
+
+      let totalBoq1Amount = 0;
+      let totalBoq2Amount = 0;
+      let totalItems = 0;
+      groupedTotals.forEach((g) => {
+        totalItems += g._count.id;
+        if (g.boqType === BoqType.BOQ1_TENDER) totalBoq1Amount = Number(g._sum.amount || 0);
+        else totalBoq2Amount = Number(g._sum.amount || 0);
       });
 
-      // Calculate BOQ 1 vs BOQ 2 comparison if siteId is provided
-      let comparison: any[] = [];
-      let totalBoq1Amount = new Prisma.Decimal(0);
-      let totalBoq2Amount = new Prisma.Decimal(0);
+      const boq1Items = allForCompare.filter((i) => i.boqType === BoqType.BOQ1_TENDER);
+      const boq2Items = allForCompare.filter((i) => i.boqType === BoqType.BOQ2_ACTUAL);
 
-      const boq1Items = items.filter((i) => i.boqType === BoqType.BOQ1_TENDER);
-      const boq2Items = items.filter((i) => i.boqType === BoqType.BOQ2_ACTUAL);
-
-      boq1Items.forEach((b1) => {
-        totalBoq1Amount = totalBoq1Amount.plus(b1.amount);
-      });
-      boq2Items.forEach((b2) => {
-        totalBoq2Amount = totalBoq2Amount.plus(b2.amount);
-      });
-
-      // Group by description or itemCode to compare
       const allItemKeys = Array.from(
-        new Set(items.map((i) => i.itemCode || i.description))
+        new Set(allForCompare.map((i) => i.itemCode || i.description))
       );
 
-      allItemKeys.forEach((key) => {
+      const comparison: any[] = allItemKeys.map((key) => {
         const b1 = boq1Items.find((i) => (i.itemCode || i.description) === key);
         const b2 = boq2Items.find((i) => (i.itemCode || i.description) === key);
 
-        const b1Qty = b1 ? new Prisma.Decimal(b1.quantity) : new Prisma.Decimal(0);
-        const b1Rate = b1 ? new Prisma.Decimal(b1.rate) : new Prisma.Decimal(0);
-        const b1Amt = b1 ? new Prisma.Decimal(b1.amount) : new Prisma.Decimal(0);
+        const b1Qty = b1 ? Number(b1.quantity) : 0;
+        const b1Rate = b1 ? Number(b1.rate) : 0;
+        const b1Amt = b1 ? Number(b1.amount) : 0;
 
-        const b2Qty = b2 ? new Prisma.Decimal(b2.quantity) : new Prisma.Decimal(0);
-        const b2Rate = b2 ? new Prisma.Decimal(b2.rate) : new Prisma.Decimal(0);
-        const b2Amt = b2 ? new Prisma.Decimal(b2.amount) : new Prisma.Decimal(0);
+        const b2Qty = b2 ? Number(b2.quantity) : 0;
+        const b2Rate = b2 ? Number(b2.rate) : 0;
+        const b2Amt = b2 ? Number(b2.amount) : 0;
 
-        const qtyDiff = b2Qty.minus(b1Qty);
-        const amountDiff = b2Amt.minus(b1Amt);
+        const qtyDiff = b2Qty - b1Qty;
+        const amountDiff = b2Amt - b1Amt;
 
-        comparison.push({
+        return {
           itemKey: key,
           description: b1?.description || b2?.description || key,
           unit: b1?.unit || b2?.unit || 'cum',
-          boq1: {
-            id: b1?.id,
-            qty: b1Qty.toNumber(),
-            rate: b1Rate.toNumber(),
-            amount: b1Amt.toNumber(),
-          },
-          boq2: {
-            id: b2?.id,
-            qty: b2Qty.toNumber(),
-            rate: b2Rate.toNumber(),
-            amount: b2Amt.toNumber(),
-          },
-          varianceQty: qtyDiff.toNumber(),
-          varianceAmount: amountDiff.toNumber(),
-          variancePct: b1Amt.isZero()
-            ? 0
-            : amountDiff.dividedBy(b1Amt).times(100).toNumber(),
-        });
+          boq1: { id: b1?.id, qty: b1Qty, rate: b1Rate, amount: b1Amt },
+          boq2: { id: b2?.id, qty: b2Qty, rate: b2Rate, amount: b2Amt },
+          varianceQty: qtyDiff,
+          varianceAmount: amountDiff,
+          variancePct: b1Amt === 0 ? 0 : (amountDiff / b1Amt) * 100,
+        };
       });
 
       return res.json({
         success: true,
-        data: items,
+        data: pagedItems,
         comparison,
+        total: totalItems,
+        pagination: buildPaginationMeta(page, limit, totalItems),
         summary: {
-          totalItems: items.length,
-          totalBoq1Amount: totalBoq1Amount.toNumber(),
-          totalBoq2Amount: totalBoq2Amount.toNumber(),
-          varianceAmount: totalBoq2Amount.minus(totalBoq1Amount).toNumber(),
+          totalItems,
+          totalBoq1Amount,
+          totalBoq2Amount,
+          varianceAmount: totalBoq2Amount - totalBoq1Amount,
         },
       });
     } catch (error: any) {
@@ -188,26 +219,35 @@ router.get(
   requirePermission('canAccessSite'),
   async (req: Request, res: Response) => {
     try {
-      const tenders = await prisma.tender.findMany({
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'desc' },
-      });
+      const { page, limit, skip, search } = parsePagination(req.query);
+      const where: Prisma.TenderWhereInput = {
+        deletedAt: null,
+        ...(search ? { tenderName: { contains: search } } : {}),
+      };
 
-      let totalTenderValue = new Prisma.Decimal(0);
-      let totalSubmissionValue = new Prisma.Decimal(0);
-
-      tenders.forEach((t) => {
-        totalTenderValue = totalTenderValue.plus(t.tenderRate);
-        totalSubmissionValue = totalSubmissionValue.plus(t.tenderSubmissionRate);
-      });
+      const [tenders, agg] = await Promise.all([
+        prisma.tender.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.tender.aggregate({
+          where,
+          _sum: { tenderRate: true, tenderSubmissionRate: true },
+          _count: { id: true },
+        }),
+      ]);
 
       return res.json({
         success: true,
         data: tenders,
+        total: agg._count.id,
+        pagination: buildPaginationMeta(page, limit, agg._count.id),
         summary: {
-          totalCount: tenders.length,
-          totalTenderValue: totalTenderValue.toNumber(),
-          totalSubmissionValue: totalSubmissionValue.toNumber(),
+          totalCount: agg._count.id,
+          totalTenderValue: Number(agg._sum.tenderRate || 0),
+          totalSubmissionValue: Number(agg._sum.tenderSubmissionRate || 0),
         },
       });
     } catch (error: any) {
@@ -276,26 +316,50 @@ router.get(
   requirePermission('canAccessSite'),
   async (req: Request, res: Response) => {
     try {
-      const records = await prisma.competitorTender.findMany({
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'desc' },
-      });
+      const { page, limit, skip, search } = parsePagination(req.query);
+      const where: Prisma.CompetitorTenderWhereInput = {
+        deletedAt: null,
+        ...(search
+          ? {
+              OR: [
+                { competitorName: { contains: search } },
+                { tenderName: { contains: search } },
+              ],
+            }
+          : {}),
+      };
+
+      const [records, grouped, totalCount] = await Promise.all([
+        prisma.competitorTender.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.competitorTender.groupBy({
+          by: ['result'],
+          where,
+          _count: { id: true },
+        }),
+        prisma.competitorTender.count({ where }),
+      ]);
 
       let wonCount = 0;
       let lostCount = 0;
       let pendingCount = 0;
-
-      records.forEach((r) => {
-        if (r.result === TenderResult.WON) wonCount++;
-        else if (r.result === TenderResult.LOST) lostCount++;
-        else pendingCount++;
+      grouped.forEach((g) => {
+        if (g.result === TenderResult.WON) wonCount = g._count.id;
+        else if (g.result === TenderResult.LOST) lostCount = g._count.id;
+        else pendingCount += g._count.id;
       });
 
       return res.json({
         success: true,
         data: records,
+        total: totalCount,
+        pagination: buildPaginationMeta(page, limit, totalCount),
         summary: {
-          totalCount: records.length,
+          totalCount,
           wonCount,
           lostCount,
           pendingCount,
@@ -356,15 +420,35 @@ router.get(
   requirePermission('canAccessSite'),
   async (req: Request, res: Response) => {
     try {
-      const records = await prisma.closedTender.findMany({
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'desc' },
-      });
+      const { page, limit, skip, search } = parsePagination(req.query);
+      const where: Prisma.ClosedTenderWhereInput = {
+        deletedAt: null,
+        ...(search
+          ? {
+              OR: [
+                { tenderName: { contains: search } },
+                { tenderDetails: { contains: search } },
+              ],
+            }
+          : {}),
+      };
+
+      const [records, totalCount] = await Promise.all([
+        prisma.closedTender.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.closedTender.count({ where }),
+      ]);
 
       return res.json({
         success: true,
         data: records,
-        summary: { totalCount: records.length },
+        total: totalCount,
+        pagination: buildPaginationMeta(page, limit, totalCount),
+        summary: { totalCount },
       });
     } catch (error: any) {
       console.error('Error fetching closed tenders:', error);
@@ -427,29 +511,50 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { status } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const whereClause: Prisma.SiteIssueWhereInput = {
         deletedAt: null,
         ...(status ? { status: status as IssueStatus } : {}),
+        ...(search
+          ? {
+              OR: [
+                { item: { contains: search } },
+                { issuedTo: { contains: search } },
+              ],
+            }
+          : {}),
       };
 
-      const records = await prisma.siteIssue.findMany({
-        where: whereClause,
-        orderBy: { issueDate: 'desc' },
-      });
+      const [records, grouped, totalCount] = await Promise.all([
+        prisma.siteIssue.findMany({
+          where: whereClause,
+          orderBy: { issueDate: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.siteIssue.groupBy({
+          by: ['status'],
+          where: whereClause,
+          _count: { id: true },
+        }),
+        prisma.siteIssue.count({ where: whereClause }),
+      ]);
 
       let issuedCount = 0;
       let returnedCount = 0;
-      records.forEach((r) => {
-        if (r.status === IssueStatus.RETURNED) returnedCount++;
-        else issuedCount++;
+      grouped.forEach((g) => {
+        if (g.status === IssueStatus.RETURNED) returnedCount += g._count.id;
+        else issuedCount += g._count.id;
       });
 
       return res.json({
         success: true,
         data: records,
+        total: totalCount,
+        pagination: buildPaginationMeta(page, limit, totalCount),
         summary: {
-          totalCount: records.length,
+          totalCount,
           issuedCount,
           returnedCount,
         },
@@ -549,32 +654,53 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { siteId } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const whereClause: Prisma.ObstructionWhereInput = {
         deletedAt: null,
         ...(siteId ? { siteId: String(siteId) } : {}),
+        ...(search
+          ? {
+              OR: [
+                { description: { contains: search } },
+                { site: { name: { contains: search } } },
+              ],
+            }
+          : {}),
       };
 
-      const records = await prisma.obstruction.findMany({
-        where: whereClause,
-        include: {
-          site: { select: { id: true, name: true, workOrderNo: true } },
-        },
-        orderBy: { date: 'desc' },
-      });
+      const [records, grouped, totalCount] = await Promise.all([
+        prisma.obstruction.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          include: {
+            site: { select: { id: true, name: true, workOrderNo: true } },
+          },
+          orderBy: { date: 'desc' },
+        }),
+        prisma.obstruction.groupBy({
+          by: ['isResolved'],
+          where: whereClause,
+          _count: { id: true },
+        }),
+        prisma.obstruction.count({ where: whereClause }),
+      ]);
 
       let resolvedCount = 0;
       let activeCount = 0;
-      records.forEach((r) => {
-        if (r.isResolved) resolvedCount++;
-        else activeCount++;
+      grouped.forEach((g) => {
+        if (g.isResolved) resolvedCount += g._count.id;
+        else activeCount += g._count.id;
       });
 
       return res.json({
         success: true,
         data: records,
+        total: totalCount,
+        pagination: buildPaginationMeta(page, limit, totalCount),
         summary: {
-          totalCount: records.length,
+          totalCount,
           resolvedCount,
           activeCount,
         },
@@ -662,24 +788,41 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { siteId } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const whereClause: Prisma.SiteLetterWhereInput = {
         deletedAt: null,
         ...(siteId ? { siteId: String(siteId) } : {}),
+        ...(search
+          ? {
+              OR: [
+                { subject: { contains: search } },
+                { recipientDepartment: { contains: search } },
+                { site: { name: { contains: search } } },
+              ],
+            }
+          : {}),
       };
 
-      const records = await prisma.siteLetter.findMany({
-        where: whereClause,
-        include: {
-          site: { select: { id: true, name: true, workOrderNo: true } },
-        },
-        orderBy: { date: 'desc' },
-      });
+      const [records, totalCount] = await Promise.all([
+        prisma.siteLetter.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          include: {
+            site: { select: { id: true, name: true, workOrderNo: true } },
+          },
+          orderBy: { date: 'desc' },
+        }),
+        prisma.siteLetter.count({ where: whereClause }),
+      ]);
 
       return res.json({
         success: true,
         data: records,
-        summary: { totalCount: records.length },
+        total: totalCount,
+        pagination: buildPaginationMeta(page, limit, totalCount),
+        summary: { totalCount },
       });
     } catch (error: any) {
       console.error('Error fetching site letters:', error);
@@ -747,31 +890,46 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { siteId } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const whereClause: Prisma.ApgWhereInput = {
         deletedAt: null,
         ...(siteId ? { siteId: String(siteId) } : {}),
+        ...(search
+          ? {
+              OR: [
+                { bankName: { contains: search } },
+                { site: { name: { contains: search } } },
+              ],
+            }
+          : {}),
       };
 
-      const records = await prisma.apg.findMany({
-        where: whereClause,
-        include: {
-          site: { select: { id: true, name: true, workOrderNo: true } },
-        },
-        orderBy: { issueDate: 'desc' },
-      });
-
-      let totalApgAmount = new Prisma.Decimal(0);
-      records.forEach((r) => {
-        totalApgAmount = totalApgAmount.plus(r.apgAmount);
-      });
+      const [records, agg] = await Promise.all([
+        prisma.apg.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          include: {
+            site: { select: { id: true, name: true, workOrderNo: true } },
+          },
+          orderBy: { issueDate: 'desc' },
+        }),
+        prisma.apg.aggregate({
+          where: whereClause,
+          _sum: { apgAmount: true },
+          _count: { id: true },
+        }),
+      ]);
 
       return res.json({
         success: true,
         data: records,
+        total: agg._count.id,
+        pagination: buildPaginationMeta(page, limit, agg._count.id),
         summary: {
-          totalCount: records.length,
-          totalApgAmount: totalApgAmount.toNumber(),
+          totalCount: agg._count.id,
+          totalApgAmount: Number(agg._sum.apgAmount || 0),
         },
       });
     } catch (error: any) {
@@ -839,24 +997,41 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { siteId } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const whereClause: Prisma.BankCommunicationWhereInput = {
         deletedAt: null,
         ...(siteId ? { siteId: String(siteId) } : {}),
+        ...(search
+          ? {
+              OR: [
+                { bankName: { contains: search } },
+                { description: { contains: search } },
+                { site: { name: { contains: search } } },
+              ],
+            }
+          : {}),
       };
 
-      const records = await prisma.bankCommunication.findMany({
-        where: whereClause,
-        include: {
-          site: { select: { id: true, name: true, workOrderNo: true } },
-        },
-        orderBy: { date: 'desc' },
-      });
+      const [records, totalCount] = await Promise.all([
+        prisma.bankCommunication.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          include: {
+            site: { select: { id: true, name: true, workOrderNo: true } },
+          },
+          orderBy: { date: 'desc' },
+        }),
+        prisma.bankCommunication.count({ where: whereClause }),
+      ]);
 
       return res.json({
         success: true,
         data: records,
-        summary: { totalCount: records.length },
+        total: totalCount,
+        pagination: buildPaginationMeta(page, limit, totalCount),
+        summary: { totalCount },
       });
     } catch (error: any) {
       console.error('Error fetching bank communications:', error);
@@ -924,36 +1099,51 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { siteId } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const whereClause: Prisma.RunningBillWhereInput = {
         deletedAt: null,
         ...(siteId ? { siteId: String(siteId) } : {}),
+        ...(search
+          ? {
+              OR: [
+                { billNo: { contains: search } },
+                { site: { name: { contains: search } } },
+              ],
+            }
+          : {}),
       };
 
-      const bills = await prisma.runningBill.findMany({
-        where: whereClause,
-        include: {
-          site: { select: { id: true, name: true, workOrderNo: true, orderValue: true } },
-        },
-        orderBy: { date: 'desc' },
-      });
+      const [bills, agg] = await Promise.all([
+        prisma.runningBill.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          include: {
+            site: { select: { id: true, name: true, workOrderNo: true, orderValue: true } },
+          },
+          orderBy: { date: 'desc' },
+        }),
+        prisma.runningBill.aggregate({
+          where: whereClause,
+          _sum: { billedAmount: true, paymentReceived: true },
+          _count: { id: true },
+        }),
+      ]);
 
-      let totalBilledAmount = new Prisma.Decimal(0);
-      let totalReceived = new Prisma.Decimal(0);
-
-      bills.forEach((b) => {
-        totalBilledAmount = totalBilledAmount.plus(b.billedAmount);
-        totalReceived = totalReceived.plus(b.paymentReceived);
-      });
+      const totalBilledAmount = Number(agg._sum.billedAmount || 0);
+      const totalReceived = Number(agg._sum.paymentReceived || 0);
 
       return res.json({
         success: true,
         data: bills,
+        total: agg._count.id,
+        pagination: buildPaginationMeta(page, limit, agg._count.id),
         summary: {
-          totalCount: bills.length,
-          totalBilledAmount: totalBilledAmount.toNumber(),
-          totalReceived: totalReceived.toNumber(),
-          pendingReceivable: totalBilledAmount.minus(totalReceived).toNumber(),
+          totalCount: agg._count.id,
+          totalBilledAmount,
+          totalReceived,
+          pendingReceivable: totalBilledAmount - totalReceived,
         },
       });
     } catch (error: any) {
@@ -1063,36 +1253,58 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { siteId, testResult } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const whereClause: Prisma.TestingReportWhereInput = {
         deletedAt: null,
         ...(siteId ? { siteId: String(siteId) } : {}),
         ...(testResult ? { testResult: String(testResult) } : {}),
+        ...(search
+          ? {
+              OR: [
+                { reportName: { contains: search } },
+                { labName: { contains: search } },
+                { submittedTo: { contains: search } },
+                { site: { name: { contains: search } } },
+              ],
+            }
+          : {}),
       };
 
-      const records = await prisma.testingReport.findMany({
-        where: whereClause,
-        include: {
-          site: { select: { id: true, name: true, workOrderNo: true } },
-        },
-        orderBy: { submissionDate: 'desc' },
-      });
+      const [records, grouped, totalCount] = await Promise.all([
+        prisma.testingReport.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          include: {
+            site: { select: { id: true, name: true, workOrderNo: true } },
+          },
+          orderBy: { submissionDate: 'desc' },
+        }),
+        prisma.testingReport.groupBy({
+          by: ['testResult'],
+          where: whereClause,
+          _count: { id: true },
+        }),
+        prisma.testingReport.count({ where: whereClause }),
+      ]);
 
       let passCount = 0;
       let failCount = 0;
       let pendingCount = 0;
-
-      records.forEach((r) => {
-        if (r.testResult === 'PASS') passCount++;
-        else if (r.testResult === 'FAIL') failCount++;
-        else pendingCount++;
+      grouped.forEach((g) => {
+        if (g.testResult === 'PASS') passCount = g._count.id;
+        else if (g.testResult === 'FAIL') failCount = g._count.id;
+        else pendingCount += g._count.id;
       });
 
       return res.json({
         success: true,
         data: records,
+        total: totalCount,
+        pagination: buildPaginationMeta(page, limit, totalCount),
         summary: {
-          totalCount: records.length,
+          totalCount,
           passCount,
           failCount,
           pendingCount,
@@ -1160,7 +1372,7 @@ router.get(
       const { id } = req.params;
       const record = await prisma.boqItem.findUnique({
         where: { id },
-        include: { site: true },
+        include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
       });
       if (!record || record.deletedAt) {
         return res.status(404).json({ success: false, error: 'BOQ item not found' });
@@ -1506,7 +1718,7 @@ router.get(
       const { id } = req.params;
       const record = await prisma.obstruction.findUnique({
         where: { id },
-        include: { site: true },
+        include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
       });
       if (!record || record.deletedAt) {
         return res.status(404).json({ success: false, error: 'Obstruction not found' });
@@ -1573,7 +1785,7 @@ router.get(
       const { id } = req.params;
       const record = await prisma.siteLetter.findUnique({
         where: { id },
-        include: { site: true },
+        include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
       });
       if (!record || record.deletedAt) {
         return res.status(404).json({ success: false, error: 'Site letter not found' });
@@ -1641,7 +1853,7 @@ router.get(
       const { id } = req.params;
       const record = await prisma.apg.findUnique({
         where: { id },
-        include: { site: true },
+        include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
       });
       if (!record || record.deletedAt) {
         return res.status(404).json({ success: false, error: 'APG record not found' });
@@ -1709,7 +1921,7 @@ router.get(
       const { id } = req.params;
       const record = await prisma.bankCommunication.findUnique({
         where: { id },
-        include: { site: true },
+        include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
       });
       if (!record || record.deletedAt) {
         return res.status(404).json({ success: false, error: 'Bank communication record not found' });
@@ -1776,7 +1988,7 @@ router.get(
       const { id } = req.params;
       const record = await prisma.runningBill.findUnique({
         where: { id },
-        include: { site: true },
+        include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
       });
       if (!record || record.deletedAt) {
         return res.status(404).json({ success: false, error: 'Running bill not found' });
@@ -1845,7 +2057,7 @@ router.get(
       const { id } = req.params;
       const record = await prisma.testingReport.findUnique({
         where: { id },
-        include: { site: true },
+        include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
       });
       if (!record || record.deletedAt) {
         return res.status(404).json({ success: false, error: 'Testing report not found' });

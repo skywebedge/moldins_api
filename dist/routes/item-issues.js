@@ -8,6 +8,7 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const itemIssueSchema = zod_1.z.object({
     item: zod_1.z.string().min(1, 'सामान / टूल का नाम आवश्यक है'),
@@ -16,26 +17,32 @@ const itemIssueSchema = zod_1.z.object({
     returnDate: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
 });
-// GET /api/item-issues - List issued items with overdue alert flag
+// GET /api/item-issues - List paginated issued items with overdue alert flag
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { status, search } = req.query;
+        const { status } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(status ? { status: status } : {}),
             ...(search
                 ? {
                     OR: [
-                        { item: { contains: String(search) } },
-                        { issuedTo: { contains: String(search) } },
+                        { item: { contains: search } },
+                        { issuedTo: { contains: search } },
                     ],
                 }
                 : {}),
         };
-        const issues = await prisma_1.default.itemIssue.findMany({
-            where,
-            orderBy: { issueDate: 'desc' },
-        });
+        const [issues, total] = await Promise.all([
+            prisma_1.default.itemIssue.findMany({
+                where,
+                orderBy: { issueDate: 'desc' },
+                skip,
+                take: limit,
+            }),
+            prisma_1.default.itemIssue.count({ where }),
+        ]);
         const today = new Date();
         // Add overdue flag: if status is ISSUED and returnDate is past today
         const mapped = issues.map((iss) => {
@@ -47,7 +54,12 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 isOverdue,
             };
         });
-        return res.json({ success: true, data: mapped });
+        return res.json({
+            success: true,
+            data: mapped,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
+        });
     }
     catch (error) {
         return res.status(500).json({ success: false, error: error.message });

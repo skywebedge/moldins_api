@@ -8,10 +8,19 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const staffSchema = zod_1.z.object({
-    name: zod_1.z.string().min(1, 'नाम आवश्यक है (Name is required)'),
+    name: zod_1.z.string().min(1, 'Name is required'),
     phone: zod_1.z.string().optional().nullable(),
+    aadharNumber: zod_1.z.string().optional().nullable(),
+    aadharPhotoUrl: zod_1.z.string().optional().nullable(),
+    pan: zod_1.z.string().optional().nullable(),
+    panPhotoUrl: zod_1.z.string().optional().nullable(),
+    bankPassbookPhotoUrl: zod_1.z.string().optional().nullable(),
+    bankName: zod_1.z.string().optional().nullable(),
+    accountNumber: zod_1.z.string().optional().nullable(),
+    ifscCode: zod_1.z.string().optional().nullable(),
     role: zod_1.z.string().default('Worker'),
     salaryType: zod_1.z.enum(['DAILY', 'MONTHLY']).default('DAILY'),
     dailyRate: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(450),
@@ -73,7 +82,15 @@ router.post('/staff', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcce
         const staff = await prisma_1.default.staff.create({
             data: {
                 name: data.name,
-                phone: data.phone,
+                phone: data.phone || null,
+                aadharNumber: data.aadharNumber || null,
+                aadharPhotoUrl: data.aadharPhotoUrl || null,
+                pan: data.pan || null,
+                panPhotoUrl: data.panPhotoUrl || null,
+                bankPassbookPhotoUrl: data.bankPassbookPhotoUrl || null,
+                bankName: data.bankName || null,
+                accountNumber: data.accountNumber || null,
+                ifscCode: data.ifscCode || null,
                 role: data.role,
                 salaryType: data.salaryType,
                 dailyRate: new client_1.Prisma.Decimal(data.dailyRate),
@@ -97,6 +114,14 @@ router.put('/staff/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canA
             data: {
                 ...(b.name !== undefined ? { name: b.name } : {}),
                 ...(b.phone !== undefined ? { phone: b.phone || null } : {}),
+                ...(b.aadharNumber !== undefined ? { aadharNumber: b.aadharNumber || null } : {}),
+                ...(b.aadharPhotoUrl !== undefined ? { aadharPhotoUrl: b.aadharPhotoUrl || null } : {}),
+                ...(b.pan !== undefined ? { pan: b.pan || null } : {}),
+                ...(b.panPhotoUrl !== undefined ? { panPhotoUrl: b.panPhotoUrl || null } : {}),
+                ...(b.bankPassbookPhotoUrl !== undefined ? { bankPassbookPhotoUrl: b.bankPassbookPhotoUrl || null } : {}),
+                ...(b.bankName !== undefined ? { bankName: b.bankName || null } : {}),
+                ...(b.accountNumber !== undefined ? { accountNumber: b.accountNumber || null } : {}),
+                ...(b.ifscCode !== undefined ? { ifscCode: b.ifscCode || null } : {}),
                 ...(b.role !== undefined ? { role: b.role } : {}),
                 ...(b.salaryType ? { salaryType: b.salaryType } : {}),
                 ...(b.dailyRate !== undefined ? { dailyRate: new client_1.Prisma.Decimal(b.dailyRate) } : {}),
@@ -104,7 +129,7 @@ router.put('/staff/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canA
                 ...(b.isActive !== undefined ? { isActive: Boolean(b.isActive) } : {}),
             },
         });
-        return res.json({ success: true, data: updated, message: 'कर्मचारी विवरण अपडेट किया गया' });
+        return res.json({ success: true, data: updated, message: 'Staff member updated successfully' });
     }
     catch (error) {
         return res.status(500).json({ success: false, error: error.message });
@@ -129,9 +154,11 @@ router.delete('/staff/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('c
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { staffId, startDate, endDate, date } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(staffId ? { staffId: String(staffId) } : {}),
+            ...(search ? { staff: { name: { contains: search } } } : {}),
             ...(date
                 ? {
                     date: {
@@ -148,12 +175,22 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                     }
                     : {}),
         };
-        const records = await prisma_1.default.attendance.findMany({
-            where,
-            orderBy: { date: 'desc' },
-            include: { staff: true },
+        const [records, total] = await Promise.all([
+            prisma_1.default.attendance.findMany({
+                where,
+                orderBy: { date: 'desc' },
+                skip,
+                take: limit,
+                include: { staff: true },
+            }),
+            prisma_1.default.attendance.count({ where }),
+        ]);
+        return res.json({
+            success: true,
+            data: records,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
-        return res.json({ success: true, data: records });
     }
     catch (error) {
         return res.status(500).json({ success: false, error: error.message });

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { PaymentMode, PartyType, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -21,14 +22,15 @@ const subContractorWorkSchema = z.object({
   remarks: z.string().optional().nullable(),
 });
 
-// GET /api/sub-contractors - List ledger entries with contractor details & balance
+// GET /api/sub-contractors - List paginated ledger entries with contractor details & balance
 router.get(
   '/',
   requireAuth,
   requirePermission('canAccessFactory'),
   async (req: Request, res: Response) => {
     try {
-      const { subContractorId, startDate, endDate, search } = req.query;
+      const { subContractorId, startDate, endDate } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.SubContractorLedgerWhereInput = {
         deletedAt: null,
@@ -44,22 +46,27 @@ router.get(
         ...(search
           ? {
               OR: [
-                { itemWork: { contains: String(search) } },
-                { subContractor: { name: { contains: String(search) } } },
+                { itemWork: { contains: search } },
+                { subContractor: { name: { contains: search } } },
               ],
             }
           : {}),
       };
 
-      const entries = await prisma.subContractorLedger.findMany({
-        where,
-        orderBy: { date: 'desc' },
-        include: {
-          subContractor: {
-            select: { id: true, name: true, nameHindi: true, phone: true },
+      const [entries, total] = await Promise.all([
+        prisma.subContractorLedger.findMany({
+          where,
+          orderBy: { date: 'desc' },
+          skip,
+          take: limit,
+          include: {
+            subContractor: {
+              select: { id: true, name: true, nameHindi: true, phone: true },
+            },
           },
-        },
-      });
+        }),
+        prisma.subContractorLedger.count({ where }),
+      ]);
 
       // Calculate summary totals per sub-contractor
       const summaryByContractor: Record<
@@ -82,6 +89,8 @@ router.get(
         success: true,
         data: entries,
         summary: Object.values(summaryByContractor),
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
       });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });

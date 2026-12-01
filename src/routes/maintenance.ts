@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { PaymentMode, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -18,23 +19,24 @@ const maintenanceSchema = z.object({
   remarks: z.string().optional().nullable(),
 });
 
-// GET /api/maintenance - List maintenance records
+// GET /api/maintenance - List paginated maintenance records
 router.get(
   '/',
   requireAuth,
   requirePermission('canAccessFactory'),
   async (req: Request, res: Response) => {
     try {
-      const { search, startDate, endDate } = req.query;
+      const { startDate, endDate } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.FactoryMaintenanceWhereInput = {
         deletedAt: null,
         ...(search
           ? {
               OR: [
-                { itemMachine: { contains: String(search) } },
-                { technicianName: { contains: String(search) } },
-                { materialUsed: { contains: String(search) } },
+                { itemMachine: { contains: search } },
+                { technicianName: { contains: search } },
+                { materialUsed: { contains: search } },
               ],
             }
           : {}),
@@ -48,12 +50,22 @@ router.get(
           : {}),
       };
 
-      const records = await prisma.factoryMaintenance.findMany({
-        where,
-        orderBy: { maintenanceDate: 'desc' },
-      });
+      const [records, total] = await Promise.all([
+        prisma.factoryMaintenance.findMany({
+          where,
+          orderBy: { maintenanceDate: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.factoryMaintenance.count({ where }),
+      ]);
 
-      return res.json({ success: true, data: records });
+      return res.json({
+        success: true,
+        data: records,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
+      });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });
     }

@@ -1,4 +1,5 @@
 import prisma from '../prisma';
+import { getLatestProductionGradeMap } from '../utils/productGradeSync';
 
 export interface MaterialCapacityDetail {
   materialId: string;
@@ -78,6 +79,9 @@ export async function calculateProductionCapacity(
     throw new Error('Product not found');
   }
 
+  const gradeMap = await getLatestProductionGradeMap([product.id]);
+  const authoritativeProductGrade = gradeMap.get(product.id) || product.grade;
+
   // Find linked recipe or fallback by product name or grade
   let recipe = product.recipes[0];
   if (!recipe) {
@@ -105,7 +109,7 @@ export async function calculateProductionCapacity(
       }) as any;
 
     if (!recipe) {
-      const gradeToUse = (overrideGrade || product.grade) as any;
+      const gradeToUse = (overrideGrade || authoritativeProductGrade) as any;
       recipe = (await prisma.recipe.findFirst({
         where: { grade: gradeToUse, deletedAt: null },
         include: {
@@ -119,7 +123,7 @@ export async function calculateProductionCapacity(
     }
   }
 
-  const effectiveGrade = recipe?.grade || product.grade;
+  const effectiveGrade = overrideGrade || authoritativeProductGrade || recipe?.grade || 'M30';
 
   if (!recipe || !recipe.items || recipe.items.length === 0) {
     return {

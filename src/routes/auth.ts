@@ -341,25 +341,39 @@ router.post('/forgot-password/verify-otp', async (req: Request, res: Response) =
 
 // GET /api/auth/me
 router.get('/me', requireAuth, async (req: Request, res: Response) => {
-  return res.json({
-    success: true,
-    user: req.user,
-  });
+  try {
+    return res.json({
+      success: true,
+      user: req.user,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      message: error?.message || 'Failed to fetch current user',
+    });
+  }
 });
 
 // POST /api/auth/logout
 router.post('/logout', (_req: Request, res: Response) => {
-  res.clearCookie('auth_token', {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    path: '/',
-  });
+  try {
+    res.clearCookie('auth_token', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+    });
 
-  return res.json({
-    success: true,
-    message: 'Logged out successfully',
-  });
+    return res.json({
+      success: true,
+      message: 'Logged out successfully',
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      message: error?.message || 'Failed to logout',
+    });
+  }
 });
 
 export default router;

@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { OrderStatus, AuditAction, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { getLatestProductionGradeMap, applyGradeMapToLineItems } from '../utils/productGradeSync';
 
 const router = express.Router();
 
@@ -25,14 +27,15 @@ const orderSchema = z.object({
   items: z.array(orderItemSchema).min(1, 'कम से कम एक आइटम आवश्यक है'),
 });
 
-// GET /api/orders - List orders with delivery summary
+// GET /api/orders - List paginated orders with delivery summary
 router.get(
   '/',
   requireAuth,
   requirePermission('canAccessFactory'),
   async (req: Request, res: Response) => {
     try {
-      const { partyId, status, search, startDate, endDate } = req.query;
+      const { partyId, status, startDate, endDate } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.OrderWhereInput = {
         deletedAt: null,
@@ -49,40 +52,55 @@ router.get(
         ...(search
           ? {
               OR: [
-                { orderNo: { contains: String(search) } },
-                { party: { name: { contains: String(search) } } },
+                { orderNo: { contains: search } },
+                { party: { name: { contains: search } } },
               ],
             }
           : {}),
       };
 
-      const orders = await prisma.order.findMany({
-        where,
-        orderBy: { orderDate: 'desc' },
-        include: {
-          party: {
-            select: { id: true, name: true, nameHindi: true, phone: true, address: true },
-          },
-          quotation: {
-            select: { id: true, quotationNo: true },
-          },
-          items: {
-            include: {
-              product: {
-                select: { id: true, name: true, code: true, unit: true, size: true, grade: true, currentStock: true },
+      const [orders, total] = await Promise.all([
+        prisma.order.findMany({
+          where,
+          orderBy: { orderDate: 'desc' },
+          skip,
+          take: limit,
+          include: {
+            party: {
+              select: { id: true, name: true, nameHindi: true, phone: true, address: true },
+            },
+            quotation: {
+              select: { id: true, quotationNo: true },
+            },
+            items: {
+              include: {
+                product: {
+                  select: { id: true, name: true, code: true, unit: true, size: true, grade: true, currentStock: true },
+                },
               },
             },
+            challans: {
+              where: { deletedAt: null },
+              select: { id: true, challanNo: true, date: true, totalAmount: true },
+            },
           },
-          challans: {
-            where: { deletedAt: null },
-            select: { id: true, challanNo: true, date: true, totalAmount: true },
-          },
-        },
-      });
+        }),
+        prisma.order.count({ where }),
+      ]);
+
+      const gradeMap = await getLatestProductionGradeMap(
+        orders.flatMap((o) => o.items.map((it) => it.productId))
+      );
+      const syncedOrders = orders.map((o) => ({
+        ...o,
+        items: applyGradeMapToLineItems(o.items, gradeMap),
+      }));
 
       return res.json({
         success: true,
-        data: orders,
+        data: syncedOrders,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
       });
     } catch (error: any) {
       console.error('Error fetching orders:', error);
@@ -134,9 +152,21 @@ router.get(
         });
       }
 
+      const gradeMap = await getLatestProductionGradeMap([
+        ...order.items.map((it) => it.productId),
+        ...order.challans.flatMap((c) => c.items.map((it) => it.productId)),
+      ]);
+
       return res.json({
         success: true,
-        data: order,
+        data: {
+          ...order,
+          items: applyGradeMapToLineItems(order.items, gradeMap),
+          challans: order.challans.map((c) => ({
+            ...c,
+            items: applyGradeMapToLineItems(c.items, gradeMap),
+          })),
+        },
       });
     } catch (error: any) {
       console.error('Error fetching order details:', error);

@@ -8,6 +8,10 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
+const productGradeSync_1 = require("../utils/productGradeSync");
+const factory_dashboard_1 = require("./factory-dashboard");
+const production_capacity_1 = require("./production-capacity");
 const router = express_1.default.Router();
 const recipeItemSchema = zod_1.z.object({
     rawMaterialId: zod_1.z.string().min(1, 'Raw material chunna zaroori hai'),
@@ -15,37 +19,69 @@ const recipeItemSchema = zod_1.z.object({
     unit: zod_1.z.string().default('kg'),
 });
 const recipeSchema = zod_1.z.object({
-    name: zod_1.z.string().min(2, 'Recipe ka naam kam se kam 2 akshar ka ho'),
-    grade: zod_1.z.string().min(1, 'Grade chunein'),
+    name: zod_1.z.string().min(2, 'Recipe name must be at least 2 characters'),
+    grade: zod_1.z.string().min(1, 'Grade is required'),
     productId: zod_1.z.string().optional().nullable(),
     targetUnit: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(1),
     description: zod_1.z.string().optional().nullable(),
     isLocked: zod_1.z.boolean().default(true),
-    items: zod_1.z.array(recipeItemSchema).min(1, 'Recipe me kam se kam ek raw material hona chahiye'),
+    variants: zod_1.z.any().optional().nullable(),
+    items: zod_1.z.array(recipeItemSchema).min(1, 'Recipe must have at least one raw material'),
 });
-// GET /api/recipes - List all recipes with items (All factory users can view)
-router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (_req, res) => {
+// GET /api/recipes - List paginated recipes with items
+router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const recipes = await prisma_1.default.recipe.findMany({
-            where: { deletedAt: null },
-            orderBy: { grade: 'asc' },
-            include: {
-                product: {
-                    select: { id: true, name: true, size: true, type: true },
-                },
-                items: {
-                    include: {
-                        rawMaterial: {
-                            select: { id: true, name: true, nameHindi: true, unit: true, currentStock: true },
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
+        const where = {
+            deletedAt: null,
+            ...(search
+                ? {
+                    OR: [
+                        { name: { contains: search } },
+                        { description: { contains: search } },
+                        { product: { name: { contains: search } } },
+                    ],
+                }
+                : {}),
+        };
+        const [recipes, total] = await Promise.all([
+            prisma_1.default.recipe.findMany({
+                where,
+                orderBy: { grade: 'asc' },
+                skip,
+                take: limit,
+                include: {
+                    product: {
+                        select: { id: true, name: true, size: true, type: true, grade: true },
+                    },
+                    items: {
+                        include: {
+                            rawMaterial: {
+                                select: { id: true, name: true, nameHindi: true, unit: true, currentStock: true },
+                            },
                         },
                     },
                 },
-            },
+            }),
+            prisma_1.default.recipe.count({ where }),
+        ]);
+        const linkedProdIds = recipes.map((r) => r.productId).filter((id) => Boolean(id));
+        const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(linkedProdIds);
+        const syncedRecipes = recipes.map((r) => {
+            const prodGrade = r.productId ? gradeMap.get(r.productId) || r.product?.grade : undefined;
+            return {
+                ...r,
+                grade: (prodGrade || r.grade),
+                product: r.product
+                    ? { ...r.product, grade: prodGrade || r.product.grade }
+                    : r.product,
+            };
         });
         return res.json({
             success: true,
-            data: recipes,
-            total: recipes.length,
+            data: syncedRecipes,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {
@@ -70,7 +106,19 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
         if (!recipe) {
             return res.status(404).json({ success: false, message: 'Recipe nahi mili' });
         }
-        return res.json({ success: true, data: recipe });
+        let syncedRecipe = recipe;
+        if (recipe.productId) {
+            const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)([recipe.productId]);
+            const prodGrade = gradeMap.get(recipe.productId) || recipe.product?.grade;
+            if (prodGrade) {
+                syncedRecipe = {
+                    ...recipe,
+                    grade: prodGrade,
+                    product: recipe.product ? { ...recipe.product, grade: prodGrade } : recipe.product,
+                };
+            }
+        }
+        return res.json({ success: true, data: syncedRecipe });
     }
     catch (error) {
         console.error('Error fetching recipe:', error);
@@ -89,24 +137,59 @@ async (req, res) => {
                 errors: parsed.error.errors,
             });
         }
-        const { name, grade, productId, targetUnit, description, isLocked, items } = parsed.data;
+        const { name, grade, productId, targetUnit, description, isLocked, variants, items } = parsed.data;
+        // Check if an active recipe already exists for this product or name to avoid duplicate files/records
+        const existingRecipe = await prisma_1.default.recipe.findFirst({
+            where: {
+                deletedAt: null,
+                OR: [
+                    ...(productId ? [{ productId, grade: grade }] : []),
+                    { name: { equals: name.trim() } },
+                ],
+            },
+        });
         const recipe = await prisma_1.default.$transaction(async (tx) => {
-            const createdRecipe = await tx.recipe.create({
-                data: {
-                    name,
-                    grade: grade,
-                    productId: productId || null,
-                    targetUnit: new client_1.Prisma.Decimal(targetUnit || 1),
-                    description: description || null,
-                    isLocked: isLocked !== undefined ? isLocked : true,
-                    createdBy: req.user?.id,
-                },
-            });
+            let recipeRecordId;
+            if (existingRecipe) {
+                // Manage inside single record instead of creating duplicate
+                await tx.recipe.update({
+                    where: { id: existingRecipe.id },
+                    data: {
+                        name,
+                        grade: grade,
+                        productId: productId || null,
+                        targetUnit: new client_1.Prisma.Decimal(targetUnit || 1),
+                        description: description || null,
+                        isLocked: isLocked !== undefined ? isLocked : true,
+                        variants: variants ? variants : undefined,
+                    },
+                });
+                recipeRecordId = existingRecipe.id;
+                // Clear existing items to replace with updated formulation
+                await tx.recipeItem.deleteMany({
+                    where: { recipeId: recipeRecordId },
+                });
+            }
+            else {
+                const createdRecipe = await tx.recipe.create({
+                    data: {
+                        name,
+                        grade: grade,
+                        productId: productId || null,
+                        targetUnit: new client_1.Prisma.Decimal(targetUnit || 1),
+                        description: description || null,
+                        isLocked: isLocked !== undefined ? isLocked : true,
+                        variants: variants ? variants : undefined,
+                        createdBy: req.user?.id,
+                    },
+                });
+                recipeRecordId = createdRecipe.id;
+            }
             // Insert recipe items
             for (const item of items) {
                 await tx.recipeItem.create({
                     data: {
-                        recipeId: createdRecipe.id,
+                        recipeId: recipeRecordId,
                         rawMaterialId: item.rawMaterialId,
                         quantity: new client_1.Prisma.Decimal(item.quantity),
                         unit: item.unit || 'kg',
@@ -114,7 +197,7 @@ async (req, res) => {
                 });
             }
             return tx.recipe.findUnique({
-                where: { id: createdRecipe.id },
+                where: { id: recipeRecordId },
                 include: {
                     items: { include: { rawMaterial: true } },
                     product: true,
@@ -134,6 +217,8 @@ async (req, res) => {
                 reason: `Nayi recipe banayi (Owner Locked): ${recipe.name}`,
             },
         });
+        (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+        (0, production_capacity_1.invalidateCapacityKpisCache)();
         return res.status(201).json({
             success: true,
             data: recipe,
@@ -164,7 +249,7 @@ async (req, res) => {
                 errors: parsed.error.errors,
             });
         }
-        const { name, grade, productId, targetUnit, description, isLocked, items } = parsed.data;
+        const { name, grade, productId, targetUnit, description, isLocked, variants, items } = parsed.data;
         const updated = await prisma_1.default.$transaction(async (tx) => {
             // Update recipe details
             await tx.recipe.update({
@@ -176,6 +261,7 @@ async (req, res) => {
                     ...(targetUnit !== undefined ? { targetUnit: new client_1.Prisma.Decimal(targetUnit) } : {}),
                     ...(description !== undefined ? { description: description || null } : {}),
                     ...(isLocked !== undefined ? { isLocked } : {}),
+                    ...(variants !== undefined ? { variants } : {}),
                 },
             });
             // If items are provided, replace them
@@ -216,6 +302,8 @@ async (req, res) => {
                 reason: `Recipe update ki gayi (Owner Locked): ${updated.name}`,
             },
         });
+        (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+        (0, production_capacity_1.invalidateCapacityKpisCache)();
         return res.json({
             success: true,
             data: updated,
@@ -253,6 +341,8 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.User
                 reason: `Recipe hatayi gayi (Owner Locked): ${existing.name}`,
             },
         });
+        (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+        (0, production_capacity_1.invalidateCapacityKpisCache)();
         return res.json({
             success: true,
             message: 'Recipe hata di gayi (Recipe deleted successfully)',

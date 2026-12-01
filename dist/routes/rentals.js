@@ -8,6 +8,7 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const rentalSchema = zod_1.z.object({
     rentalDate: zod_1.z.string().optional(),
@@ -32,17 +33,18 @@ function calculateRentalDays(fromDateStr, toDateStr) {
     const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)) + 1;
     return Math.max(1, diffDays);
 }
-// GET /api/rentals - List factory rentals
+// GET /api/rentals - List paginated factory rentals
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { search, startDate, endDate } = req.query;
+        const { startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(search
                 ? {
                     OR: [
-                        { itemRented: { contains: String(search) } },
-                        { remarks: { contains: String(search) } },
+                        { itemRented: { contains: search } },
+                        { remarks: { contains: search } },
                     ],
                 }
                 : {}),
@@ -55,11 +57,21 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 }
                 : {}),
         };
-        const rentals = await prisma_1.default.factoryRental.findMany({
-            where,
-            orderBy: { rentalDate: 'desc' },
+        const [rentals, total] = await Promise.all([
+            prisma_1.default.factoryRental.findMany({
+                where,
+                orderBy: { rentalDate: 'desc' },
+                skip,
+                take: limit,
+            }),
+            prisma_1.default.factoryRental.count({ where }),
+        ]);
+        return res.json({
+            success: true,
+            data: rentals,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
-        return res.json({ success: true, data: rentals });
     }
     catch (error) {
         return res.status(500).json({ success: false, error: error.message });

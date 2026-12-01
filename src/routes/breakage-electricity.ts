@@ -9,6 +9,7 @@ import {
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { syncProductStock } from './daily-production';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -39,14 +40,15 @@ const electricityReadingSchema = z.object({
 // 1. MOULD BREAKAGE ENDPOINTS
 // ==========================================
 
-// GET /api/breakage-electricity/breakage - List breakage logs
+// GET /api/breakage-electricity/breakage - List paginated breakage logs
 router.get(
   '/breakage',
   requireAuth,
   requirePermission('canAccessFactory'),
   async (req: Request, res: Response) => {
     try {
-      const { category, startDate, endDate, search } = req.query;
+      const { category, startDate, endDate } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.MouldBreakageWhereInput = {
         deletedAt: null,
@@ -62,22 +64,29 @@ router.get(
         ...(search
           ? {
               OR: [
-                { mouldName: { contains: String(search) } },
-                { mouldCategory: { contains: String(search) } },
-                { remarks: { contains: String(search) } },
+                { mouldName: { contains: search } },
+                { mouldCategory: { contains: search } },
+                { remarks: { contains: search } },
               ],
             }
           : {}),
       };
 
-      const breakages = await prisma.mouldBreakage.findMany({
-        where,
-        orderBy: { breakageDate: 'desc' },
-      });
+      const [breakages, total] = await Promise.all([
+        prisma.mouldBreakage.findMany({
+          where,
+          orderBy: { breakageDate: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.mouldBreakage.count({ where }),
+      ]);
 
       return res.json({
         success: true,
         data: breakages,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
       });
     } catch (error: any) {
       console.error('Error fetching mould breakages:', error);
@@ -350,9 +359,11 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { startDate, endDate } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.ElectricityReadingWhereInput = {
         deletedAt: null,
+        ...(search ? { meterNumber: { contains: search } } : {}),
         ...(startDate || endDate
           ? {
               readingDate: {
@@ -363,14 +374,21 @@ router.get(
           : {}),
       };
 
-      const readings = await prisma.electricityReading.findMany({
-        where,
-        orderBy: { readingDate: 'desc' },
-      });
+      const [readings, total] = await Promise.all([
+        prisma.electricityReading.findMany({
+          where,
+          orderBy: { readingDate: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.electricityReading.count({ where }),
+      ]);
 
       return res.json({
         success: true,
         data: readings,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
       });
     } catch (error: any) {
       console.error('Error fetching electricity readings:', error);

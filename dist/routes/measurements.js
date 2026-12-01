@@ -8,6 +8,7 @@ const client_1 = require("@prisma/client");
 const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const measurementSchema = zod_1.z.object({
     siteId: zod_1.z.string().min(1, 'साइट चयन आवश्यक है (Site is required)'),
@@ -26,28 +27,79 @@ const measurementSchema = zod_1.z.object({
     accuracy: zod_1.z.number().optional(),
     isGpsMissing: zod_1.z.boolean().default(false),
 });
-// GET /api/measurements - List measurements with site & contractor details
+// GET /api/measurements - List paginated measurements with site & contractor details
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { siteId, contractorId } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const user = req.user;
         const whereClause = {
             deletedAt: null,
             ...(siteId ? { siteId: String(siteId) } : {}),
             ...(contractorId ? { contractorId: String(contractorId) } : {}),
+            ...(search
+                ? {
+                    OR: [
+                        { workDescription: { contains: search } },
+                        { contractor: { name: { contains: search } } },
+                        { contractor: { nameHindi: { contains: search } } },
+                        { site: { name: { contains: search } } },
+                    ],
+                }
+                : {}),
         };
         if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
             whereClause.siteId = { in: user.assignedSiteIds };
         }
-        const measurements = await prisma_1.default.measurement.findMany({
-            where: whereClause,
-            include: {
-                site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-                contractor: { select: { id: true, name: true, nameHindi: true, type: true, currentBalance: true } },
+        const [measurements, agg] = await Promise.all([
+            prisma_1.default.measurement.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                select: {
+                    id: true,
+                    siteId: true,
+                    contractorId: true,
+                    date: true,
+                    workDescription: true,
+                    unit: true,
+                    length: true,
+                    width: true,
+                    height: true,
+                    quantity: true,
+                    rate: true,
+                    amount: true,
+                    paymentNow: true,
+                    todayBalance: true,
+                    cumulativeBalance: true,
+                    photoUrl: true,
+                    latitude: true,
+                    longitude: true,
+                    isGpsMissing: true,
+                    site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                    contractor: { select: { id: true, name: true, nameHindi: true, type: true, currentBalance: true } },
+                },
+                orderBy: { date: 'desc' },
+            }),
+            prisma_1.default.measurement.aggregate({
+                where: whereClause,
+                _sum: { amount: true, quantity: true, paymentNow: true },
+                _count: { id: true },
+            }),
+        ]);
+        const total = agg._count.id;
+        return res.json({
+            success: true,
+            data: measurements,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
+            summary: {
+                totalCount: total,
+                totalMeasuredAmount: Number(agg._sum.amount || 0),
+                totalQuantity: Number(agg._sum.quantity || 0),
+                totalPaidNow: Number(agg._sum.paymentNow || 0),
             },
-            orderBy: { date: 'desc' },
         });
-        return res.json({ success: true, data: measurements });
     }
     catch (error) {
         console.error('Error fetching measurements:', error);
@@ -61,8 +113,8 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessS
         const measurement = await prisma_1.default.measurement.findFirst({
             where: { id, deletedAt: null },
             include: {
-                site: true,
-                contractor: true,
+                site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                contractor: { select: { id: true, name: true, nameHindi: true, type: true, currentBalance: true } },
             },
         });
         if (!measurement) {

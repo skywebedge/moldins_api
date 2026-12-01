@@ -3,6 +3,10 @@ import { z } from 'zod';
 import { UserRole, ConcreteGrade, AuditAction, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission, requireRole } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { getLatestProductionGradeMap } from '../utils/productGradeSync';
+import { invalidateFactoryDashboardCache } from './factory-dashboard';
+import { invalidateCapacityKpisCache } from './production-capacity';
 
 const router = express.Router();
 
@@ -21,12 +25,16 @@ const productSchema = z.object({
   unit: z.string().default('nos'),
   sellingPrice: z.union([z.number(), z.string()]).default(0),
   minStock: z.union([z.number(), z.string()]).default(0),
+  weightKg: z.union([z.number(), z.string()]).optional().nullable(),
+  isFactoryProduct: z.boolean().default(false),
+  imageUrl: z.string().optional().nullable(),
 });
 
-// GET /api/products - List all products
+// GET /api/products - List paginated products with server-side filters
 router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
   try {
-    const { type, grade, search } = req.query;
+    const { type, grade } = req.query;
+    const { page, limit, skip, search } = parsePagination(req.query);
 
     const where: Prisma.ProductWhereInput = {
       deletedAt: null,
@@ -35,30 +43,49 @@ router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: 
       ...(search
         ? {
             OR: [
-              { name: { contains: String(search) } },
-              { designName: { contains: String(search) } },
-              { colour: { contains: String(search) } },
-              { size: { contains: String(search) } },
+              { name: { contains: search } },
+              { designName: { contains: search } },
+              { colour: { contains: search } },
+              { size: { contains: search } },
             ],
           }
         : {}),
     };
 
-    const products = await prisma.product.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        recipes: {
-          where: { deletedAt: null },
-          select: { id: true, name: true, grade: true, isLocked: true },
+    const [products, total] = await Promise.all([
+      prisma.product.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+        include: {
+          recipes: {
+            where: { deletedAt: null },
+            select: { id: true, name: true, grade: true, isLocked: true },
+          },
         },
-      },
+      }),
+      prisma.product.count({ where }),
+    ]);
+
+    const gradeMap = await getLatestProductionGradeMap(products.map((p) => p.id));
+    const syncedProducts = products.map((p) => {
+      const effectiveGrade = gradeMap.get(p.id) || p.grade;
+      return {
+        ...p,
+        grade: effectiveGrade,
+        recipes: p.recipes.map((r) => ({
+          ...r,
+          grade: (gradeMap.get(p.id) || r.grade) as any,
+        })),
+      };
     });
 
     return res.json({
       success: true,
-      data: products,
-      total: products.length,
+      data: syncedProducts,
+      total,
+      pagination: buildPaginationMeta(page, limit, total),
     });
   } catch (error: any) {
     console.error('Error fetching products:', error);
@@ -69,25 +96,34 @@ router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: 
 // GET /api/products/:id - Single product details
 router.get('/:id', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
   try {
-    const product = await prisma.product.findFirst({
-      where: { id: req.params.id, deletedAt: null },
+    const product = await prisma.product.findUnique({
+      where: { id: req.params.id },
       include: {
         recipes: {
           where: { deletedAt: null },
-          include: {
-            items: {
-              include: { rawMaterial: true },
-            },
-          },
+          select: { id: true, name: true, grade: true },
         },
       },
     });
 
-    if (!product) {
-      return res.status(404).json({ success: false, message: 'Product nahi mila' });
+    if (!product || product.deletedAt) {
+      return res.status(404).json({ success: false, message: 'उत्पाद नहीं मिला (Product not found)' });
     }
 
-    return res.json({ success: true, data: product });
+    const gradeMap = await getLatestProductionGradeMap([product.id]);
+    const effectiveGrade = gradeMap.get(product.id) || product.grade;
+
+    return res.json({
+      success: true,
+      data: {
+        ...product,
+        grade: effectiveGrade,
+        recipes: product.recipes.map((r) => ({
+          ...r,
+          grade: (gradeMap.get(product.id) || r.grade) as any,
+        })),
+      },
+    });
   } catch (error: any) {
     console.error('Error fetching product:', error);
     return res.status(500).json({ success: false, message: 'Product load nahi ho paya' });
@@ -125,6 +161,9 @@ router.post(
         unit,
         sellingPrice,
         minStock,
+        weightKg,
+        isFactoryProduct,
+        imageUrl,
       } = parsed.data;
 
       const computedSize = size?.trim() || (length && width ? `${length} x ${width}` : 'Standard');
@@ -153,6 +192,9 @@ router.post(
           unit: unit || 'nos',
           sellingPrice: new Prisma.Decimal(sellingPrice || 0),
           minStock: new Prisma.Decimal(minStock || 0),
+          weightKg: weightKg ? new Prisma.Decimal(weightKg) : new Prisma.Decimal(0),
+          isFactoryProduct: Boolean(isFactoryProduct),
+          imageUrl: imageUrl || null,
           createdBy: req.user?.id,
         },
       });
@@ -170,6 +212,9 @@ router.post(
           reason: `Naya product joda gaya: ${product.name}`,
         },
       });
+
+      invalidateFactoryDashboardCache();
+      invalidateCapacityKpisCache();
 
       return res.status(201).json({
         success: true,
@@ -228,6 +273,9 @@ router.put(
         unit,
         sellingPrice,
         minStock,
+        weightKg,
+        isFactoryProduct,
+        imageUrl,
       } = parsed.data;
 
       const updated = await prisma.product.update({
@@ -247,6 +295,9 @@ router.put(
           ...(unit !== undefined ? { unit } : {}),
           ...(sellingPrice !== undefined ? { sellingPrice: new Prisma.Decimal(sellingPrice) } : {}),
           ...(minStock !== undefined ? { minStock: new Prisma.Decimal(minStock) } : {}),
+          ...(weightKg !== undefined ? { weightKg: weightKg ? new Prisma.Decimal(weightKg) : new Prisma.Decimal(0) } : {}),
+          ...(isFactoryProduct !== undefined ? { isFactoryProduct: Boolean(isFactoryProduct) } : {}),
+          ...(imageUrl !== undefined ? { imageUrl: imageUrl || null } : {}),
         },
       });
 
@@ -265,6 +316,9 @@ router.put(
         },
       });
 
+      invalidateFactoryDashboardCache();
+      invalidateCapacityKpisCache();
+
       return res.json({
         success: true,
         data: updated,
@@ -277,6 +331,46 @@ router.put(
   }
 );
 
+// PATCH /api/products/:id/weight - Update product weight independently
+router.patch(
+  '/:id/weight',
+  requireAuth,
+  requireRole([UserRole.OWNER, UserRole.FACTORY_MANAGER]),
+  async (req: Request, res: Response) => {
+    try {
+      const { weightKg } = req.body;
+      if (weightKg === undefined || weightKg === null || isNaN(Number(weightKg)) || Number(weightKg) < 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Valid positive weight in kg is required',
+        });
+      }
+
+      const existing = await prisma.product.findFirst({
+        where: { id: req.params.id, deletedAt: null },
+      });
+
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Product not found' });
+      }
+
+      const updated = await prisma.product.update({
+        where: { id: req.params.id },
+        data: { weightKg: new Prisma.Decimal(weightKg) },
+      });
+
+      return res.json({
+        success: true,
+        data: updated,
+        message: 'Product weight updated successfully',
+      });
+    } catch (error: any) {
+      console.error('Error updating product weight:', error);
+      return res.status(500).json({ success: false, message: 'Failed to update weight' });
+    }
+  }
+);
+
 // DELETE /api/products/:id - Soft delete product (Owner or Factory Manager)
 router.delete(
   '/:id',
@@ -284,12 +378,12 @@ router.delete(
   requireRole([UserRole.OWNER, UserRole.FACTORY_MANAGER]),
   async (req: Request, res: Response) => {
     try {
-      const existing = await prisma.product.findFirst({
-        where: { id: req.params.id, deletedAt: null },
+      const existing = await prisma.product.findUnique({
+        where: { id: req.params.id },
       });
 
-      if (!existing) {
-        return res.status(404).json({ success: false, message: 'Product nahi mila' });
+      if (!existing || existing.deletedAt) {
+        return res.status(404).json({ success: false, message: 'उत्पाद नहीं मिला (Product not found)' });
       }
 
       await prisma.product.update({
@@ -310,6 +404,9 @@ router.delete(
           reason: `Product hataya gaya (Soft Deleted): ${existing.name}`,
         },
       });
+
+      invalidateFactoryDashboardCache();
+      invalidateCapacityKpisCache();
 
       return res.json({
         success: true,

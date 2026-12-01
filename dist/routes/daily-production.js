@@ -10,6 +10,10 @@ const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const material_entries_1 = require("./material-entries");
+const pagination_1 = require("../utils/pagination");
+const productGradeSync_1 = require("../utils/productGradeSync");
+const factory_dashboard_1 = require("./factory-dashboard");
+const production_capacity_1 = require("./production-capacity");
 const router = express_1.default.Router();
 // Helper: Recompute finished product current stock from StockMovement ledger
 async function syncProductStock(tx, productId) {
@@ -346,10 +350,11 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
         });
     }
 });
-// GET /api/daily-production - List daily productions
+// GET /api/daily-production - List paginated daily productions
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { productId, grade, startDate, endDate, search } = req.query;
+        const { productId, grade, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(productId ? { productId: String(productId) } : {}),
@@ -365,42 +370,56 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             ...(search
                 ? {
                     OR: [
-                        { subContractLabour: { contains: String(search) } },
-                        { product: { name: { contains: String(search) } } },
-                        { product: { code: { contains: String(search) } } },
+                        { subContractLabour: { contains: search } },
+                        { product: { name: { contains: search } } },
+                        { product: { code: { contains: search } } },
                     ],
                 }
                 : {}),
         };
-        const productions = await prisma_1.default.dailyProduction.findMany({
-            where,
-            orderBy: { productionDate: 'desc' },
-            include: {
-                product: {
-                    select: {
-                        id: true,
-                        name: true,
-                        code: true,
-                        unit: true,
-                        sellingPrice: true,
-                        currentStock: true,
+        const [productions, total] = await Promise.all([
+            prisma_1.default.dailyProduction.findMany({
+                where,
+                orderBy: { productionDate: 'desc' },
+                skip,
+                take: limit,
+                include: {
+                    product: {
+                        select: {
+                            id: true,
+                            name: true,
+                            code: true,
+                            grade: true,
+                            unit: true,
+                            sellingPrice: true,
+                            currentStock: true,
+                        },
                     },
                 },
-            },
-        });
-        // Enrich with materials from stock movements or legacy columns
+            }),
+            prisma_1.default.dailyProduction.count({ where }),
+        ]);
+        // Enrich with materials from stock movements (only for returned page of productions)
         const productionIds = productions.map((p) => p.id);
-        const rawMovements = await prisma_1.default.stockMovement.findMany({
-            where: {
-                referenceType: 'DAILY_PRODUCTION',
-                referenceId: { in: productionIds },
-                itemType: client_1.StockItemType.RAW_MATERIAL,
-                deletedAt: null,
-            },
-        });
-        const allMaterials = await prisma_1.default.rawMaterial.findMany({
-            where: { deletedAt: null },
-        });
+        const [rawMovements, allMaterials] = await Promise.all([
+            productionIds.length
+                ? prisma_1.default.stockMovement.findMany({
+                    where: {
+                        referenceType: 'DAILY_PRODUCTION',
+                        referenceId: { in: productionIds },
+                        itemType: client_1.StockItemType.RAW_MATERIAL,
+                        deletedAt: null,
+                    },
+                    select: { referenceId: true, itemId: true, quantity: true, unit: true },
+                })
+                : [],
+            productionIds.length
+                ? prisma_1.default.rawMaterial.findMany({
+                    where: { deletedAt: null },
+                    select: { id: true, name: true, nameHindi: true, unit: true },
+                })
+                : [],
+        ]);
         const matMap = new Map(allMaterials.map((m) => [m.id, m]));
         const movementsByRef = new Map();
         for (const m of rawMovements) {
@@ -508,6 +527,8 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
         return res.json({
             success: true,
             data: enriched,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {
@@ -718,8 +739,9 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManagePro
                 // Sync raw material stock ledger
                 await (0, material_entries_1.syncRawMaterialStock)(tx, rm.rawMaterialId);
             }
-            // 4. Sync product stock ledger
+            // 4. Sync product stock ledger & authoritative product concrete grade
             const updatedProductStock = await syncProductStock(tx, data.productId);
+            await (0, productGradeSync_1.syncProductGradeFromProduction)(tx, data.productId, data.grade);
             // 5. Audit Log
             await tx.auditLog.create({
                 data: {
@@ -741,6 +763,8 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManagePro
             });
             return { production, updatedProductStock };
         });
+        (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+        (0, production_capacity_1.invalidateCapacityKpisCache)();
         return res.status(201).json({
             success: true,
             message: 'दैनिक उत्पादन सफलतापूर्वक दर्ज हुआ (Daily production recorded successfully)',
@@ -860,8 +884,12 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageP
                     await (0, material_entries_1.syncRawMaterialStock)(tx, matId);
                 }
             }
+            const syncedGrade = String(b.grade || prod.grade || existing.grade);
+            await (0, productGradeSync_1.syncProductGradeFromProduction)(tx, targetProductId, syncedGrade);
             return prod;
         });
+        (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+        (0, production_capacity_1.invalidateCapacityKpisCache)();
         return res.json({
             success: true,
             data: updated,
@@ -910,8 +938,16 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
                 },
                 data: { deletedAt: new Date() },
             });
-            // 3. Re-sync product stock
+            // 3. Re-sync product stock & latest active production grade
             await syncProductStock(tx, existing.productId);
+            const latestRemainingProd = await tx.dailyProduction.findFirst({
+                where: { productId: existing.productId, deletedAt: null },
+                orderBy: [{ productionDate: 'desc' }, { createdAt: 'desc' }],
+                select: { grade: true },
+            });
+            if (latestRemainingProd?.grade) {
+                await (0, productGradeSync_1.syncProductGradeFromProduction)(tx, existing.productId, latestRemainingProd.grade);
+            }
             // 4. Re-sync raw materials stock
             for (const mov of linkedMovements) {
                 if (mov.itemType === client_1.StockItemType.RAW_MATERIAL) {
@@ -931,6 +967,8 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
                 },
             });
         });
+        (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+        (0, production_capacity_1.invalidateCapacityKpisCache)();
         return res.json({
             success: true,
             message: 'उत्पादन रिकॉर्ड हटा दिया गया और स्टॉक रीसेट हुआ (Production record deleted and stock reversed)',

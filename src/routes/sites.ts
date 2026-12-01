@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -57,7 +58,7 @@ function calculateDefaultMilestones(startDate: Date, completionDate: Date, order
   });
 }
 
-// GET /api/sites - List all active sites with milestone & inventory count
+// GET /api/sites - List paginated active sites with milestone & inventory count
 router.get(
   '/',
   requireAuth,
@@ -65,8 +66,22 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const user = req.user!;
+      const { page, limit, skip, search } = parsePagination(req.query);
+      const { status } = req.query;
+
       const whereClause: Prisma.SiteWhereInput = {
         deletedAt: null,
+        ...(status && status !== 'ALL' ? { status: String(status) as any } : {}),
+        ...(search
+          ? {
+              OR: [
+                { name: { contains: search } },
+                { workOrderNo: { contains: search } },
+                { department: { contains: search } },
+                { location: { contains: search } },
+              ],
+            }
+          : {}),
       };
 
       // Supervisor restriction to assigned sites
@@ -74,26 +89,74 @@ router.get(
         whereClause.id = { in: user.assignedSiteIds };
       }
 
-      const sites = await prisma.site.findMany({
-        where: whereClause,
-        include: {
-          milestones: {
-            where: { deletedAt: null },
-            orderBy: { milestoneNumber: 'asc' },
-          },
-          _count: {
-            select: {
-              purchases: true,
-              inventories: true,
-              measurements: true,
-              payments: true,
+      const [sites, agg] = await Promise.all([
+        prisma.site.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            name: true,
+            nameHindi: true,
+            workOrderNo: true,
+            department: true,
+            orderValue: true,
+            tenderRateBelowAbove: true,
+            deductionPct: true,
+            deductionAmount: true,
+            netOrderValue: true,
+            startDate: true,
+            completionDate: true,
+            status: true,
+            location: true,
+            assignedSupervisorId: true,
+            createdAt: true,
+            milestones: {
+              where: { deletedAt: null },
+              select: {
+                id: true,
+                milestoneNumber: true,
+                name: true,
+                date: true,
+                percentage: true,
+                amount: true,
+                status: true,
+                remarks: true,
+              },
+              orderBy: { milestoneNumber: 'asc' },
+            },
+            _count: {
+              select: {
+                purchases: true,
+                inventories: true,
+                measurements: true,
+                payments: true,
+              },
             },
           },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
+          orderBy: { createdAt: 'desc' },
+        }),
+        prisma.site.aggregate({
+          where: whereClause,
+          _sum: { orderValue: true, deductionAmount: true, netOrderValue: true },
+          _count: { id: true },
+        }),
+      ]);
 
-      return res.json({ success: true, data: sites });
+      const total = agg._count.id;
+
+      return res.json({
+        success: true,
+        data: sites,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
+        summary: {
+          totalSites: total,
+          totalOrderValue: Number(agg._sum.orderValue || 0),
+          totalDeductions: Number(agg._sum.deductionAmount || 0),
+          totalNetValue: Number(agg._sum.netOrderValue || 0),
+        },
+      });
     } catch (error: any) {
       console.error('Error fetching sites:', error);
       return res.status(500).json({ success: false, error: error.message });
@@ -118,7 +181,16 @@ router.get(
           },
           purchases: {
             where: { deletedAt: null },
-            include: { items: true },
+            select: {
+              id: true,
+              challanNo: true,
+              date: true,
+              supplierName: true,
+              totalAmount: true,
+              items: {
+                select: { id: true, itemName: true, quantity: true, unit: true, rate: true, amount: true },
+              },
+            },
             orderBy: { date: 'desc' },
             take: 10,
           },

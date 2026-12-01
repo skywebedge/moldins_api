@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.calculateProductionCapacity = calculateProductionCapacity;
 const prisma_1 = __importDefault(require("../prisma"));
+const productGradeSync_1 = require("../utils/productGradeSync");
 function normalizeName(str) {
     return (str || '')
         .toLowerCase()
@@ -36,6 +37,8 @@ async function calculateProductionCapacity(productId, targetPieces = 0, override
     if (!product) {
         throw new Error('Product not found');
     }
+    const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)([product.id]);
+    const authoritativeProductGrade = gradeMap.get(product.id) || product.grade;
     // Find linked recipe or fallback by product name or grade
     let recipe = product.recipes[0];
     if (!recipe) {
@@ -60,7 +63,7 @@ async function calculateProductionCapacity(productId, targetPieces = 0, override
                     (normProd.includes('ishape80') && normRec.includes('ishape80')));
             });
         if (!recipe) {
-            const gradeToUse = (overrideGrade || product.grade);
+            const gradeToUse = (overrideGrade || authoritativeProductGrade);
             recipe = (await prisma_1.default.recipe.findFirst({
                 where: { grade: gradeToUse, deletedAt: null },
                 include: {
@@ -73,7 +76,7 @@ async function calculateProductionCapacity(productId, targetPieces = 0, override
             }));
         }
     }
-    const effectiveGrade = recipe?.grade || product.grade;
+    const effectiveGrade = overrideGrade || authoritativeProductGrade || recipe?.grade || 'M30';
     if (!recipe || !recipe.items || recipe.items.length === 0) {
         return {
             productId: product.id,

@@ -8,6 +8,7 @@ const client_1 = require("@prisma/client");
 const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 // ----------------------------------------------------
 // 1. SITE MAINTENANCE (Screen 87)
@@ -26,7 +27,8 @@ const maintenanceSchema = zod_1.z.object({
 // GET /api/site-operations/maintenance
 router.get('/maintenance', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
-        const { siteId, startDate, endDate, search } = req.query;
+        const { siteId, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const user = req.user;
         const whereClause = {
             deletedAt: null,
@@ -42,10 +44,11 @@ router.get('/maintenance', auth_1.requireAuth, (0, auth_1.requirePermission)('ca
             ...(search
                 ? {
                     OR: [
-                        { vehicleMachine: { contains: String(search) } },
-                        { description: { contains: String(search) } },
-                        { partReplaced: { contains: String(search) } },
-                        { personName: { contains: String(search) } },
+                        { vehicleMachine: { contains: search } },
+                        { description: { contains: search } },
+                        { partReplaced: { contains: search } },
+                        { personName: { contains: search } },
+                        { site: { name: { contains: search } } },
                     ],
                 }
                 : {}),
@@ -53,23 +56,30 @@ router.get('/maintenance', auth_1.requireAuth, (0, auth_1.requirePermission)('ca
         if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
             whereClause.siteId = { in: user.assignedSiteIds };
         }
-        const records = await prisma_1.default.siteMaintenance.findMany({
-            where: whereClause,
-            include: {
-                site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-            },
-            orderBy: { date: 'desc' },
-        });
-        let totalAmount = new client_1.Prisma.Decimal(0);
-        records.forEach((r) => {
-            totalAmount = totalAmount.plus(r.amount);
-        });
+        const [records, agg] = await Promise.all([
+            prisma_1.default.siteMaintenance.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                include: {
+                    site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                },
+                orderBy: { date: 'desc' },
+            }),
+            prisma_1.default.siteMaintenance.aggregate({
+                where: whereClause,
+                _sum: { amount: true },
+                _count: { id: true },
+            }),
+        ]);
         return res.json({
             success: true,
             data: records,
+            total: agg._count.id,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, agg._count.id),
             summary: {
-                totalCount: records.length,
-                totalAmount: totalAmount.toNumber(),
+                totalCount: agg._count.id,
+                totalAmount: Number(agg._sum.amount || 0),
             },
         });
     }
@@ -129,7 +139,8 @@ const rentalSchema = zod_1.z.object({
 // GET /api/site-operations/rentals
 router.get('/rentals', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
-        const { siteId, startDate, endDate, search } = req.query;
+        const { siteId, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const user = req.user;
         const whereClause = {
             deletedAt: null,
@@ -145,7 +156,8 @@ router.get('/rentals', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
             ...(search
                 ? {
                     OR: [
-                        { itemRented: { contains: String(search) } },
+                        { itemRented: { contains: search } },
+                        { site: { name: { contains: search } } },
                     ],
                 }
                 : {}),
@@ -153,26 +165,31 @@ router.get('/rentals', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
         if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
             whereClause.siteId = { in: user.assignedSiteIds };
         }
-        const records = await prisma_1.default.siteRental.findMany({
-            where: whereClause,
-            include: {
-                site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-            },
-            orderBy: { fromDate: 'desc' },
-        });
-        let totalRentalAmount = new client_1.Prisma.Decimal(0);
-        let totalDaysSum = new client_1.Prisma.Decimal(0);
-        records.forEach((r) => {
-            totalRentalAmount = totalRentalAmount.plus(r.totalAmount);
-            totalDaysSum = totalDaysSum.plus(r.totalDays);
-        });
+        const [records, agg] = await Promise.all([
+            prisma_1.default.siteRental.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                include: {
+                    site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                },
+                orderBy: { fromDate: 'desc' },
+            }),
+            prisma_1.default.siteRental.aggregate({
+                where: whereClause,
+                _sum: { totalAmount: true, totalDays: true },
+                _count: { id: true },
+            }),
+        ]);
         return res.json({
             success: true,
             data: records,
+            total: agg._count.id,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, agg._count.id),
             summary: {
-                totalCount: records.length,
-                totalRentalAmount: totalRentalAmount.toNumber(),
-                totalDays: totalDaysSum.toNumber(),
+                totalCount: agg._count.id,
+                totalRentalAmount: Number(agg._sum.totalAmount || 0),
+                totalDays: Number(agg._sum.totalDays || 0),
             },
         });
     }
@@ -248,11 +265,20 @@ const expenseSchema = zod_1.z.object({
 router.get('/expenses', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { siteId, expenseType, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const user = req.user;
         const whereClause = {
             deletedAt: null,
             ...(siteId ? { siteId: String(siteId) } : {}),
             ...(expenseType ? { expenseType: expenseType } : {}),
+            ...(search
+                ? {
+                    OR: [
+                        { description: { contains: search } },
+                        { site: { name: { contains: search } } },
+                    ],
+                }
+                : {}),
             ...(startDate || endDate
                 ? {
                     date: {
@@ -265,53 +291,45 @@ router.get('/expenses', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
         if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
             whereClause.siteId = { in: user.assignedSiteIds };
         }
-        const records = await prisma_1.default.siteExpense.findMany({
-            where: whereClause,
-            include: {
-                site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-            },
-            orderBy: { date: 'desc' },
-        });
-        // AUTO: Food: Owner and Staff totals shown separately
-        let totalExpenses = new client_1.Prisma.Decimal(0);
-        let foodOwnerTotal = new client_1.Prisma.Decimal(0);
-        let foodStaffTotal = new client_1.Prisma.Decimal(0);
-        let rentSpaceTotal = new client_1.Prisma.Decimal(0);
-        let electricityTotal = new client_1.Prisma.Decimal(0);
-        let miscTotal = new client_1.Prisma.Decimal(0);
-        records.forEach((exp) => {
-            totalExpenses = totalExpenses.plus(exp.amount);
-            switch (exp.expenseType) {
-                case client_1.SiteExpenseType.FOOD_OWNER:
-                    foodOwnerTotal = foodOwnerTotal.plus(exp.amount);
-                    break;
-                case client_1.SiteExpenseType.FOOD_STAFF:
-                    foodStaffTotal = foodStaffTotal.plus(exp.amount);
-                    break;
-                case client_1.SiteExpenseType.RENT_SPACE:
-                    rentSpaceTotal = rentSpaceTotal.plus(exp.amount);
-                    break;
-                case client_1.SiteExpenseType.ELECTRICITY:
-                    electricityTotal = electricityTotal.plus(exp.amount);
-                    break;
-                case client_1.SiteExpenseType.MISC:
-                default:
-                    miscTotal = miscTotal.plus(exp.amount);
-                    break;
-            }
-        });
+        const [records, grouped, totalCount] = await Promise.all([
+            prisma_1.default.siteExpense.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                include: {
+                    site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                },
+                orderBy: { date: 'desc' },
+            }),
+            prisma_1.default.siteExpense.groupBy({
+                by: ['expenseType'],
+                where: whereClause,
+                _sum: { amount: true },
+            }),
+            prisma_1.default.siteExpense.count({ where: whereClause }),
+        ]);
+        const byType = new Map();
+        grouped.forEach((g) => byType.set(g.expenseType, Number(g._sum.amount || 0)));
+        const foodOwnerTotal = byType.get(client_1.SiteExpenseType.FOOD_OWNER) || 0;
+        const foodStaffTotal = byType.get(client_1.SiteExpenseType.FOOD_STAFF) || 0;
+        const rentSpaceTotal = byType.get(client_1.SiteExpenseType.RENT_SPACE) || 0;
+        const electricityTotal = byType.get(client_1.SiteExpenseType.ELECTRICITY) || 0;
+        const miscTotal = byType.get(client_1.SiteExpenseType.MISC) || 0;
+        const totalExpenses = foodOwnerTotal + foodStaffTotal + rentSpaceTotal + electricityTotal + miscTotal;
         return res.json({
             success: true,
             data: records,
+            total: totalCount,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, totalCount),
             summary: {
-                totalCount: records.length,
-                totalExpenses: totalExpenses.toNumber(),
-                foodOwnerTotal: foodOwnerTotal.toNumber(),
-                foodStaffTotal: foodStaffTotal.toNumber(),
-                totalFood: foodOwnerTotal.plus(foodStaffTotal).toNumber(),
-                rentSpaceTotal: rentSpaceTotal.toNumber(),
-                electricityTotal: electricityTotal.toNumber(),
-                miscTotal: miscTotal.toNumber(),
+                totalCount,
+                totalExpenses,
+                foodOwnerTotal,
+                foodStaffTotal,
+                totalFood: foodOwnerTotal + foodStaffTotal,
+                rentSpaceTotal,
+                electricityTotal,
+                miscTotal,
             },
         });
     }
@@ -367,11 +385,20 @@ const waterTankerSchema = zod_1.z.object({
 router.get('/water-tankers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { siteId, tankerType, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const user = req.user;
         const whereClause = {
             deletedAt: null,
             ...(siteId ? { siteId: String(siteId) } : {}),
             ...(tankerType ? { tankerType: tankerType } : {}),
+            ...(search
+                ? {
+                    OR: [
+                        { supplierDriver: { contains: search } },
+                        { site: { name: { contains: search } } },
+                    ],
+                }
+                : {}),
             ...(startDate || endDate
                 ? {
                     date: {
@@ -384,36 +411,44 @@ router.get('/water-tankers', auth_1.requireAuth, (0, auth_1.requirePermission)('
         if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
             whereClause.siteId = { in: user.assignedSiteIds };
         }
-        const records = await prisma_1.default.waterTanker.findMany({
-            where: whereClause,
-            include: {
-                site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-            },
-            orderBy: { date: 'desc' },
-        });
-        let totalAmount = new client_1.Prisma.Decimal(0);
-        let totalTankers = new client_1.Prisma.Decimal(0);
-        let ownedTankers = new client_1.Prisma.Decimal(0);
-        let rentedTankers = new client_1.Prisma.Decimal(0);
-        records.forEach((wt) => {
-            totalAmount = totalAmount.plus(wt.totalAmount);
-            totalTankers = totalTankers.plus(wt.numberOfTankers);
-            if (wt.tankerType === client_1.TankerType.OWNED) {
-                ownedTankers = ownedTankers.plus(wt.numberOfTankers);
-            }
-            else {
-                rentedTankers = rentedTankers.plus(wt.numberOfTankers);
-            }
+        const [records, grouped, totalCount] = await Promise.all([
+            prisma_1.default.waterTanker.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                include: {
+                    site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                },
+                orderBy: { date: 'desc' },
+            }),
+            prisma_1.default.waterTanker.groupBy({
+                by: ['tankerType'],
+                where: whereClause,
+                _sum: { totalAmount: true, numberOfTankers: true },
+            }),
+            prisma_1.default.waterTanker.count({ where: whereClause }),
+        ]);
+        let totalAmount = 0;
+        let ownedTankers = 0;
+        let rentedTankers = 0;
+        grouped.forEach((g) => {
+            totalAmount += Number(g._sum.totalAmount || 0);
+            if (g.tankerType === client_1.TankerType.OWNED)
+                ownedTankers += Number(g._sum.numberOfTankers || 0);
+            else
+                rentedTankers += Number(g._sum.numberOfTankers || 0);
         });
         return res.json({
             success: true,
             data: records,
+            total: totalCount,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, totalCount),
             summary: {
-                totalCount: records.length,
-                totalAmount: totalAmount.toNumber(),
-                totalTankers: totalTankers.toNumber(),
-                ownedTankers: ownedTankers.toNumber(),
-                rentedTankers: rentedTankers.toNumber(),
+                totalCount,
+                totalAmount,
+                totalTankers: ownedTankers + rentedTankers,
+                ownedTankers,
+                rentedTankers,
             },
         });
     }
@@ -473,17 +508,34 @@ const transferSchema = zod_1.z.object({
 router.get('/transfers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { siteId, transferType, category, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const user = req.user;
+        const andConditions = [];
+        if (siteId) {
+            andConditions.push({
+                OR: [{ fromSiteId: String(siteId) }, { toSiteId: String(siteId) }],
+            });
+        }
+        if (search) {
+            andConditions.push({
+                OR: [
+                    { whatDescription: { contains: search } },
+                    { fromSite: { name: { contains: search } } },
+                    { toSite: { name: { contains: search } } },
+                ],
+            });
+        }
+        if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
+            andConditions.push({
+                OR: [
+                    { fromSiteId: { in: user.assignedSiteIds } },
+                    { toSiteId: { in: user.assignedSiteIds } },
+                ],
+            });
+        }
         const whereClause = {
             deletedAt: null,
-            ...(siteId
-                ? {
-                    OR: [
-                        { fromSiteId: String(siteId) },
-                        { toSiteId: String(siteId) },
-                    ],
-                }
-                : {}),
+            ...(andConditions.length > 0 ? { AND: andConditions } : {}),
             ...(transferType ? { transferType: transferType } : {}),
             ...(category ? { category: category } : {}),
             ...(startDate || endDate
@@ -495,30 +547,31 @@ router.get('/transfers', auth_1.requireAuth, (0, auth_1.requirePermission)('canA
                 }
                 : {}),
         };
-        if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
-            whereClause.OR = [
-                { fromSiteId: { in: user.assignedSiteIds } },
-                { toSiteId: { in: user.assignedSiteIds } },
-            ];
-        }
-        const records = await prisma_1.default.siteTransfer.findMany({
-            where: whereClause,
-            include: {
-                fromSite: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-                toSite: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-            },
-            orderBy: { date: 'desc' },
-        });
-        let totalTransferAmount = new client_1.Prisma.Decimal(0);
-        records.forEach((t) => {
-            totalTransferAmount = totalTransferAmount.plus(t.amount);
-        });
+        const [records, agg] = await Promise.all([
+            prisma_1.default.siteTransfer.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                include: {
+                    fromSite: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                    toSite: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                },
+                orderBy: { date: 'desc' },
+            }),
+            prisma_1.default.siteTransfer.aggregate({
+                where: whereClause,
+                _sum: { amount: true },
+                _count: { id: true },
+            }),
+        ]);
         return res.json({
             success: true,
             data: records,
+            total: agg._count.id,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, agg._count.id),
             summary: {
-                totalCount: records.length,
-                totalTransferAmount: totalTransferAmount.toNumber(),
+                totalCount: agg._count.id,
+                totalTransferAmount: Number(agg._sum.amount || 0),
             },
         });
     }
@@ -583,11 +636,22 @@ const machineLogSchema = zod_1.z.object({
 router.get('/machine-logs', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { siteId, machineName, machineType, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const user = req.user;
         const whereClause = {
             deletedAt: null,
             ...(siteId ? { siteId: String(siteId) } : {}),
             ...(machineName ? { machineName: { contains: String(machineName) } } : {}),
+            ...(search
+                ? {
+                    OR: [
+                        { machineName: { contains: search } },
+                        { machineType: { contains: search } },
+                        { workDescription: { contains: search } },
+                        { site: { name: { contains: search } } },
+                    ],
+                }
+                : {}),
             ...(machineType ? { machineType: String(machineType) } : {}),
             ...(startDate || endDate
                 ? {
@@ -601,25 +665,30 @@ router.get('/machine-logs', auth_1.requireAuth, (0, auth_1.requirePermission)('c
         if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
             whereClause.siteId = { in: user.assignedSiteIds };
         }
-        const records = await prisma_1.default.machineWorkLog.findMany({
-            where: whereClause,
-            include: {
-                site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
-            },
-            orderBy: { date: 'desc' },
-        });
-        let totalHours = new client_1.Prisma.Decimal(0);
-        records.forEach((log) => {
-            if (log.workingHours) {
-                totalHours = totalHours.plus(log.workingHours);
-            }
-        });
+        const [records, agg] = await Promise.all([
+            prisma_1.default.machineWorkLog.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                include: {
+                    site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } },
+                },
+                orderBy: { date: 'desc' },
+            }),
+            prisma_1.default.machineWorkLog.aggregate({
+                where: whereClause,
+                _sum: { workingHours: true },
+                _count: { id: true },
+            }),
+        ]);
         return res.json({
             success: true,
             data: records,
+            total: agg._count.id,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, agg._count.id),
             summary: {
-                totalCount: records.length,
-                totalHours: totalHours.toNumber(),
+                totalCount: agg._count.id,
+                totalHours: Number(agg._sum.workingHours || 0),
             },
         });
     }
@@ -675,9 +744,11 @@ const machineDieselSchema = zod_1.z.object({
 router.get('/machine-diesel', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { machineName, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const whereClause = {
             deletedAt: null,
             ...(machineName ? { machineName: { contains: String(machineName) } } : {}),
+            ...(search ? { machineName: { contains: search } } : {}),
             ...(startDate || endDate
                 ? {
                     date: {
@@ -687,28 +758,29 @@ router.get('/machine-diesel', auth_1.requireAuth, (0, auth_1.requirePermission)(
                 }
                 : {}),
         };
-        const records = await prisma_1.default.machineDieselLog.findMany({
-            where: whereClause,
-            orderBy: { date: 'desc' },
-        });
-        let totalDieselUsed = new client_1.Prisma.Decimal(0);
-        let totalDieselAdded = new client_1.Prisma.Decimal(0);
-        let totalHours = new client_1.Prisma.Decimal(0);
-        records.forEach((r) => {
-            totalDieselUsed = totalDieselUsed.plus(r.dieselUsed);
-            totalDieselAdded = totalDieselAdded.plus(r.dieselAdded);
-            if (r.operatingHours) {
-                totalHours = totalHours.plus(r.operatingHours);
-            }
-        });
+        const [records, agg] = await Promise.all([
+            prisma_1.default.machineDieselLog.findMany({
+                where: whereClause,
+                skip,
+                take: limit,
+                orderBy: { date: 'desc' },
+            }),
+            prisma_1.default.machineDieselLog.aggregate({
+                where: whereClause,
+                _sum: { dieselUsed: true, dieselAdded: true, operatingHours: true },
+                _count: { id: true },
+            }),
+        ]);
         return res.json({
             success: true,
             data: records,
+            total: agg._count.id,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, agg._count.id),
             summary: {
-                totalCount: records.length,
-                totalDieselUsed: totalDieselUsed.toNumber(),
-                totalDieselAdded: totalDieselAdded.toNumber(),
-                totalOperatingHours: totalHours.toNumber(),
+                totalCount: agg._count.id,
+                totalDieselUsed: Number(agg._sum.dieselUsed || 0),
+                totalDieselAdded: Number(agg._sum.dieselAdded || 0),
+                totalOperatingHours: Number(agg._sum.operatingHours || 0),
             },
         });
     }
@@ -768,7 +840,7 @@ router.get('/maintenance/:id', auth_1.requireAuth, (0, auth_1.requirePermission)
         const { id } = req.params;
         const record = await prisma_1.default.siteMaintenance.findUnique({
             where: { id },
-            include: { site: true },
+            include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
         });
         if (!record || record.deletedAt) {
             return res.status(404).json({ success: false, error: 'Site maintenance record not found' });
@@ -824,7 +896,7 @@ router.get('/rentals/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('ca
         const { id } = req.params;
         const record = await prisma_1.default.siteRental.findUnique({
             where: { id },
-            include: { site: true },
+            include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
         });
         if (!record || record.deletedAt) {
             return res.status(404).json({ success: false, error: 'Site rental record not found' });
@@ -887,7 +959,7 @@ router.get('/expenses/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('c
         const { id } = req.params;
         const record = await prisma_1.default.siteExpense.findUnique({
             where: { id },
-            include: { site: true },
+            include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
         });
         if (!record || record.deletedAt) {
             return res.status(404).json({ success: false, error: 'Site expense record not found' });
@@ -940,7 +1012,7 @@ router.get('/water-tankers/:id', auth_1.requireAuth, (0, auth_1.requirePermissio
         const { id } = req.params;
         const record = await prisma_1.default.waterTanker.findUnique({
             where: { id },
-            include: { site: true },
+            include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
         });
         if (!record || record.deletedAt) {
             return res.status(404).json({ success: false, error: 'Water tanker record not found' });
@@ -1058,7 +1130,7 @@ router.get('/machine-logs/:id', auth_1.requireAuth, (0, auth_1.requirePermission
         const { id } = req.params;
         const record = await prisma_1.default.machineWorkLog.findUnique({
             where: { id },
-            include: { site: true },
+            include: { site: { select: { id: true, name: true, nameHindi: true, workOrderNo: true } } },
         });
         if (!record || record.deletedAt) {
             return res.status(404).json({ success: false, error: 'Machine work log not found' });

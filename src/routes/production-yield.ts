@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { MaterialEntryType, ConcreteGrade, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { getLatestProductionGradeMap } from '../utils/productGradeSync';
 
 const router = express.Router();
 
@@ -129,7 +130,6 @@ router.get(
       const productWhere: Prisma.ProductWhereInput = {
         deletedAt: null,
         ...(typeFilter && typeFilter !== 'ALL' ? { type: { contains: typeFilter } } : {}),
-        ...(gradeFilter && gradeFilter !== 'ALL' ? { grade: { contains: gradeFilter } } : {}),
         ...(search
           ? {
               OR: [
@@ -202,12 +202,20 @@ router.get(
 
       // Map raw materials by id
       const rawMaterialMap = new Map(rawMaterials.map((rm) => [rm.id, rm]));
+      const latestGradeMap = await getLatestProductionGradeMap(products.map((p) => p.id));
 
       // 4. Compute Product-wise Yield & Expectations
       let totalExpectedPiecesOverall = 0;
       let totalActualPiecesOverall = 0;
 
-      const productYieldList = products.map((product) => {
+      const filteredProducts =
+        gradeFilter && gradeFilter !== 'ALL'
+          ? products.filter((p) =>
+              (latestGradeMap.get(p.id) || p.grade).toLowerCase().includes(gradeFilter.toLowerCase())
+            )
+          : products;
+
+      const productYieldList = filteredProducts.map((product) => {
         // Find best applicable recipe: first product-specific, then name-matching
         let recipe = product.recipes && product.recipes.length > 0 ? product.recipes[0] : null;
         if (!recipe) {
@@ -339,7 +347,7 @@ router.get(
           code: product.code,
           type: product.type,
           size: product.size,
-          grade: product.grade,
+          grade: latestGradeMap.get(product.id) || product.grade,
           unit: product.unit,
           currentStock: Number(product.currentStock) || 0,
           sellingPrice: Number(product.sellingPrice) || 0,
@@ -432,8 +440,8 @@ router.get(
         startDate: start,
         endDate: end,
         kpi: {
-          totalProducts: products.length,
-          productsWithRecipe: products.filter((p) => p.recipes.length > 0).length,
+          totalProducts: filteredProducts.length,
+          productsWithRecipe: filteredProducts.filter((p) => p.recipes.length > 0).length,
           totalExpectedPieces: totalExpectedPiecesOverall,
           totalActualPieces: totalActualPiecesOverall,
           overallVariance: totalActualPiecesOverall - totalExpectedPiecesOverall,
@@ -501,11 +509,14 @@ router.post(
         return res.status(404).json({ success: false, message: 'Product not found' });
       }
 
+      const simGradeMap = await getLatestProductionGradeMap([product.id]);
+      const resolvedProdGrade = simGradeMap.get(product.id) || product.grade;
+
       let recipe = product.recipes[0];
       if (!recipe) {
         // Fallback to grade recipe
         recipe = (await prisma.recipe.findFirst({
-          where: { grade: product.grade as ConcreteGrade, deletedAt: null },
+          where: { grade: resolvedProdGrade as ConcreteGrade, deletedAt: null },
           include: {
             items: {
               include: {
@@ -578,7 +589,7 @@ router.post(
             name: product.name,
             code: product.code,
             size: product.size,
-            grade: product.grade,
+            grade: resolvedProdGrade,
             sellingPrice,
           },
           primaryMaterial: {

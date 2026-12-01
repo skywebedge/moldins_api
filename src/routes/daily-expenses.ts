@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { PaymentMode, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -27,14 +28,15 @@ const cashGivenSchema = z.object({
   remarks: z.string().optional().nullable(),
 });
 
-// GET /api/daily-expenses - List daily expenses
+// GET /api/daily-expenses - List paginated daily expenses
 router.get(
   '/',
   requireAuth,
   requirePermission('canAccessFactory'),
   async (req: Request, res: Response) => {
     try {
-      const { expenseHead, paidBy, startDate, endDate, search } = req.query;
+      const { expenseHead, paidBy, startDate, endDate } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.DailyExpenseWhereInput = {
         deletedAt: null,
@@ -51,20 +53,30 @@ router.get(
         ...(search
           ? {
               OR: [
-                { expenseHead: { contains: String(search) } },
-                { paidBy: { contains: String(search) } },
-                { remarks: { contains: String(search) } },
+                { expenseHead: { contains: search } },
+                { paidBy: { contains: search } },
+                { remarks: { contains: search } },
               ],
             }
           : {}),
       };
 
-      const expenses = await prisma.dailyExpense.findMany({
-        where,
-        orderBy: { expenseDate: 'desc' },
-      });
+      const [expenses, total] = await Promise.all([
+        prisma.dailyExpense.findMany({
+          where,
+          orderBy: { expenseDate: 'desc' },
+          skip,
+          take: limit,
+        }),
+        prisma.dailyExpense.count({ where }),
+      ]);
 
-      return res.json({ success: true, data: expenses });
+      return res.json({
+        success: true,
+        data: expenses,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
+      });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });
     }

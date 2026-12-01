@@ -11,6 +11,8 @@ import {
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { syncProductStock } from './daily-production';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { getLatestProductionGradeMap, applyGradeMapToLineItems } from '../utils/productGradeSync';
 
 const router = express.Router();
 
@@ -63,14 +65,15 @@ async function generateChallanNumber(): Promise<string> {
   return `DC-${year}-${String(count + 1).padStart(4, '0')}`;
 }
 
-// GET /api/challans - List delivery challans
+// GET /api/challans - List paginated delivery challans
 router.get(
   '/',
   requireAuth,
   requirePermission('canAccessFactory'),
   async (req: Request, res: Response) => {
     try {
-      const { partyId, orderId, startDate, endDate, search } = req.query;
+      const { partyId, orderId, startDate, endDate } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.DeliveryChallanWhereInput = {
         deletedAt: null,
@@ -87,39 +90,54 @@ router.get(
         ...(search
           ? {
               OR: [
-                { challanNo: { contains: String(search) } },
-                { party: { name: { contains: String(search) } } },
-                { tractorOwnerName: { contains: String(search) } },
-                { siteSupervisorName: { contains: String(search) } },
+                { challanNo: { contains: search } },
+                { party: { name: { contains: search } } },
+                { tractorOwnerName: { contains: search } },
+                { siteSupervisorName: { contains: search } },
               ],
             }
           : {}),
       };
 
-      const challans = await prisma.deliveryChallan.findMany({
-        where,
-        orderBy: { date: 'desc' },
-        include: {
-          party: {
-            select: { id: true, name: true, nameHindi: true, phone: true, address: true, gstin: true },
-          },
-          order: {
-            select: { id: true, orderNo: true, status: true, totalOrderedPcs: true, pendingPcs: true },
-          },
-          vehicles: true,
-          items: {
-            include: {
-              product: {
-                select: { id: true, name: true, code: true, unit: true, size: true, grade: true },
+      const [challans, total] = await Promise.all([
+        prisma.deliveryChallan.findMany({
+          where,
+          orderBy: { date: 'desc' },
+          skip,
+          take: limit,
+          include: {
+            party: {
+              select: { id: true, name: true, nameHindi: true, phone: true, address: true, gstin: true },
+            },
+            order: {
+              select: { id: true, orderNo: true, status: true, totalOrderedPcs: true, pendingPcs: true },
+            },
+            vehicles: true,
+            items: {
+              include: {
+                product: {
+                  select: { id: true, name: true, code: true, unit: true, size: true, grade: true },
+                },
               },
             },
           },
-        },
-      });
+        }),
+        prisma.deliveryChallan.count({ where }),
+      ]);
+
+      const gradeMap = await getLatestProductionGradeMap(
+        challans.flatMap((c) => c.items.map((it) => it.productId))
+      );
+      const syncedChallans = challans.map((c) => ({
+        ...c,
+        items: applyGradeMapToLineItems(c.items, gradeMap),
+      }));
 
       return res.json({
         success: true,
-        data: challans,
+        data: syncedChallans,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
       });
     } catch (error: any) {
       console.error('Error fetching delivery challans:', error);
@@ -165,9 +183,23 @@ router.get(
         });
       }
 
+      const gradeMap = await getLatestProductionGradeMap([
+        ...challan.items.map((it) => it.productId),
+        ...(challan.order?.items.map((it) => it.productId) || []),
+      ]);
+
       return res.json({
         success: true,
-        data: challan,
+        data: {
+          ...challan,
+          items: applyGradeMapToLineItems(challan.items, gradeMap),
+          order: challan.order
+            ? {
+                ...challan.order,
+                items: applyGradeMapToLineItems(challan.order.items, gradeMap),
+              }
+            : challan.order,
+        },
       });
     } catch (error: any) {
       console.error('Error fetching delivery challan:', error);

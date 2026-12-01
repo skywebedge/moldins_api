@@ -36,67 +36,67 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
         else if (requestedSiteId && requestedSiteId !== 'ALL') {
             siteFilter.id = requestedSiteId;
         }
-        // Fetch sites matching filter
+        // Fetch sites matching filter (narrow select)
         const sites = await prisma_1.default.site.findMany({
             where: siteFilter,
-            include: {
-                milestones: { where: { deletedAt: null } },
+            select: {
+                id: true,
+                name: true,
+                workOrderNo: true,
+                department: true,
+                orderValue: true,
+                status: true,
+                location: true,
+                milestones: { where: { deletedAt: null }, select: { status: true } },
             },
             orderBy: { createdAt: 'desc' },
         });
         const siteIds = sites.map((s) => s.id);
-        // Fetch all operational data across these sites
-        const [purchases, payments, measurements, rentals, maintenances, expenses, waterTankers, transfersTo, vehicleLogs, machineDieselLogs, contractors, runningBills,] = await Promise.all([
-            prisma_1.default.sitePurchase.findMany({
-                where: { siteId: { in: siteIds }, deletedAt: null },
-            }),
-            prisma_1.default.sitePayment.findMany({
-                where: { siteId: { in: siteIds }, deletedAt: null },
-            }),
-            prisma_1.default.measurement.findMany({
-                where: { siteId: { in: siteIds }, deletedAt: null },
-            }),
-            prisma_1.default.siteRental.findMany({
-                where: { siteId: { in: siteIds }, deletedAt: null },
-            }),
-            prisma_1.default.siteMaintenance.findMany({
-                where: { siteId: { in: siteIds }, deletedAt: null },
-            }),
-            prisma_1.default.siteExpense.findMany({
-                where: { siteId: { in: siteIds }, deletedAt: null },
-            }),
-            prisma_1.default.waterTanker.findMany({
-                where: { siteId: { in: siteIds }, deletedAt: null },
-            }),
-            prisma_1.default.siteTransfer.findMany({
-                where: { toSiteId: { in: siteIds }, deletedAt: null },
-            }),
-            prisma_1.default.vehicleLog.findMany({
-                where: { siteId: { in: siteIds }, deletedAt: null },
-            }),
-            prisma_1.default.machineDieselLog.findMany({
-                where: { deletedAt: null },
-            }),
+        const sevenDaysAgo = new Date();
+        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+        sevenDaysAgo.setHours(0, 0, 0, 0);
+        // Fetch aggregated rollups + 7-day chart rows concurrently (zero SELECT * full scans)
+        const [purchasesBySite, paymentsBySite, rentalsBySite, maintenancesBySite, expensesBySite, tankersBySite, transfersBySite, vehicleDieselAgg, machineDieselAgg, runningBillsAgg, contractors, measurementsByContractor, paymentsByContractor, weekMeasurements, weekPurchases, weekExpenses,] = await Promise.all([
+            siteIds.length ? prisma_1.default.sitePurchase.groupBy({ by: ['siteId'], where: { siteId: { in: siteIds }, deletedAt: null }, _sum: { totalAmount: true } }) : [],
+            siteIds.length ? prisma_1.default.sitePayment.groupBy({ by: ['siteId'], where: { siteId: { in: siteIds }, deletedAt: null }, _sum: { totalAmount: true } }) : [],
+            siteIds.length ? prisma_1.default.siteRental.groupBy({ by: ['siteId'], where: { siteId: { in: siteIds }, deletedAt: null }, _sum: { totalAmount: true } }) : [],
+            siteIds.length ? prisma_1.default.siteMaintenance.groupBy({ by: ['siteId'], where: { siteId: { in: siteIds }, deletedAt: null }, _sum: { amount: true } }) : [],
+            siteIds.length ? prisma_1.default.siteExpense.groupBy({ by: ['siteId'], where: { siteId: { in: siteIds }, deletedAt: null }, _sum: { amount: true } }) : [],
+            siteIds.length ? prisma_1.default.waterTanker.groupBy({ by: ['siteId'], where: { siteId: { in: siteIds }, deletedAt: null }, _sum: { totalAmount: true } }) : [],
+            siteIds.length ? prisma_1.default.siteTransfer.groupBy({ by: ['toSiteId'], where: { toSiteId: { in: siteIds }, deletedAt: null }, _sum: { amount: true } }) : [],
+            siteIds.length ? prisma_1.default.vehicleLog.aggregate({ where: { siteId: { in: siteIds }, deletedAt: null }, _sum: { dieselUsed: true } }) : { _sum: { dieselUsed: 0 } },
+            prisma_1.default.machineDieselLog.aggregate({ where: { deletedAt: null }, _sum: { dieselUsed: true } }),
+            siteIds.length ? prisma_1.default.runningBill.aggregate({ where: { siteId: { in: siteIds }, deletedAt: null }, _sum: { billedAmount: true } }) : { _sum: { billedAmount: 0 } },
             prisma_1.default.contractor.findMany({
                 where: { deletedAt: null },
-                include: {
-                    measurements: { where: { siteId: { in: siteIds }, deletedAt: null } },
-                    payments: { where: { siteId: { in: siteIds }, deletedAt: null } },
-                },
+                select: { id: true, name: true, nameHindi: true, type: true, phone: true },
             }),
-            prisma_1.default.runningBill.findMany({
-                where: { siteId: { in: siteIds }, deletedAt: null },
-            }),
+            siteIds.length ? prisma_1.default.measurement.groupBy({ by: ['contractorId'], where: { siteId: { in: siteIds }, deletedAt: null }, _sum: { amount: true }, _count: { id: true } }) : [],
+            siteIds.length ? prisma_1.default.sitePayment.groupBy({ by: ['contractorId'], where: { siteId: { in: siteIds }, deletedAt: null, contractorId: { not: null } }, _sum: { totalAmount: true }, _count: { id: true } }) : [],
+            siteIds.length ? prisma_1.default.measurement.findMany({ where: { siteId: { in: siteIds }, deletedAt: null, date: { gte: sevenDaysAgo } }, select: { date: true, amount: true } }) : [],
+            siteIds.length ? prisma_1.default.sitePurchase.findMany({ where: { siteId: { in: siteIds }, deletedAt: null, date: { gte: sevenDaysAgo } }, select: { date: true, totalAmount: true } }) : [],
+            siteIds.length ? prisma_1.default.siteExpense.findMany({ where: { siteId: { in: siteIds }, deletedAt: null, date: { gte: sevenDaysAgo } }, select: { date: true, amount: true } }) : [],
         ]);
-        // Calculate totals
-        const totalPurchases = purchases.reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
-        const totalPayments = payments.reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
-        const totalRentals = rentals.reduce((sum, r) => sum + Number(r.totalAmount || 0), 0);
-        const totalMaintenances = maintenances.reduce((sum, m) => sum + Number(m.amount || 0), 0);
-        const totalExpenses = expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-        const totalTankers = waterTankers.reduce((sum, t) => sum + Number(t.totalAmount || 0), 0);
-        const totalTransfers = transfersTo.reduce((sum, tr) => sum + Number(tr.amount || 0), 0);
-        // Total Site Expense Rollup
+        const toSiteSumMap = (rows, key = 'siteId', field = 'totalAmount') => {
+            const m = new Map();
+            rows.forEach((r) => m.set(String(r[key]), Number(r._sum?.[field] || 0)));
+            return m;
+        };
+        const mPurch = toSiteSumMap(purchasesBySite, 'siteId', 'totalAmount');
+        const mPay = toSiteSumMap(paymentsBySite, 'siteId', 'totalAmount');
+        const mRent = toSiteSumMap(rentalsBySite, 'siteId', 'totalAmount');
+        const mMaint = toSiteSumMap(maintenancesBySite, 'siteId', 'amount');
+        const mExp = toSiteSumMap(expensesBySite, 'siteId', 'amount');
+        const mTank = toSiteSumMap(tankersBySite, 'siteId', 'totalAmount');
+        const mTrans = toSiteSumMap(transfersBySite, 'toSiteId', 'amount');
+        const sumMap = (m) => Array.from(m.values()).reduce((a, b) => a + b, 0);
+        const totalPurchases = sumMap(mPurch);
+        const totalPayments = sumMap(mPay);
+        const totalRentals = sumMap(mRent);
+        const totalMaintenances = sumMap(mMaint);
+        const totalExpenses = sumMap(mExp);
+        const totalTankers = sumMap(mTank);
+        const totalTransfers = sumMap(mTrans);
         const totalExpense = totalPurchases +
             totalPayments +
             totalRentals +
@@ -104,12 +104,20 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
             totalExpenses +
             totalTankers +
             totalTransfers;
-        // Contractor & Sub-contractor Payables
+        const cMeasMap = new Map();
+        measurementsByContractor.forEach((r) => {
+            cMeasMap.set(r.contractorId, { sum: Number(r._sum?.amount || 0), count: Number(r._count?.id || 0) });
+        });
+        const cPayMap = new Map();
+        paymentsByContractor.forEach((r) => {
+            if (r.contractorId)
+                cPayMap.set(r.contractorId, { sum: Number(r._sum?.totalAmount || 0), count: Number(r._count?.id || 0) });
+        });
         let contractorPayable = 0;
         let subContractorPayable = 0;
         contractors.forEach((c) => {
-            const measured = c.measurements.reduce((sum, m) => sum + Number(m.amount || 0), 0);
-            const paid = c.payments.reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
+            const measured = cMeasMap.get(c.id)?.sum || 0;
+            const paid = cPayMap.get(c.id)?.sum || 0;
             const bal = Math.max(0, measured - paid);
             if (c.type === 'SUB_CONTRACTOR') {
                 subContractorPayable += bal;
@@ -119,8 +127,8 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
             }
         });
         // Diesel Consumed in Litres
-        const vehicleDiesel = vehicleLogs.reduce((sum, v) => sum + Number(v.dieselUsed || 0), 0);
-        const machineDiesel = machineDieselLogs.reduce((sum, m) => sum + Number(m.dieselUsed || 0), 0);
+        const vehicleDiesel = Number(vehicleDieselAgg._sum?.dieselUsed || 0);
+        const machineDiesel = Number(machineDieselAgg._sum?.dieselUsed || 0);
         const dieselConsumed = vehicleDiesel + machineDiesel;
         // Active sites count
         const activeSitesCount = sites.filter((s) => s.status === 'ACTIVE').length;
@@ -128,28 +136,13 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
         const overallExpenseUsedPct = totalOrderValue > 0 ? (totalExpense / totalOrderValue) * 100 : 0;
         // Site-wise Rollup with Progressive Bar metrics
         const siteRollup = sites.map((site) => {
-            const sPurchases = purchases
-                .filter((p) => p.siteId === site.id)
-                .reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
-            const sPayments = payments
-                .filter((p) => p.siteId === site.id)
-                .reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
-            const sRentals = rentals
-                .filter((r) => r.siteId === site.id)
-                .reduce((sum, r) => sum + Number(r.totalAmount || 0), 0);
-            const sMaintenances = maintenances
-                .filter((m) => m.siteId === site.id)
-                .reduce((sum, m) => sum + Number(m.amount || 0), 0);
-            const sExpenses = expenses
-                .filter((e) => e.siteId === site.id)
-                .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-            const sTankers = waterTankers
-                .filter((t) => t.siteId === site.id)
-                .reduce((sum, t) => sum + Number(t.totalAmount || 0), 0);
-            const sTransfers = transfersTo
-                .filter((t) => t.toSiteId === site.id)
-                .reduce((sum, t) => sum + Number(t.amount || 0), 0);
-            const sTotalExpense = sPurchases + sPayments + sRentals + sMaintenances + sExpenses + sTankers + sTransfers;
+            const sTotalExpense = (mPurch.get(site.id) || 0) +
+                (mPay.get(site.id) || 0) +
+                (mRent.get(site.id) || 0) +
+                (mMaint.get(site.id) || 0) +
+                (mExp.get(site.id) || 0) +
+                (mTank.get(site.id) || 0) +
+                (mTrans.get(site.id) || 0);
             const sOrderValue = Number(site.orderValue || 0);
             const sUsedPct = sOrderValue > 0 ? (sTotalExpense / sOrderValue) * 100 : 0;
             let progressBarColor = 'bg-emerald-500';
@@ -179,28 +172,27 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
                 location: site.location,
             };
         });
-        // Contractor Drilldown (Contractor -> Sub-contractor)
+        // Contractor Drilldown
         const contractorDrilldown = contractors.map((c) => {
-            const measured = c.measurements.reduce((sum, m) => sum + Number(m.amount || 0), 0);
-            const paid = c.payments.reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
-            const balance = measured - paid;
+            const mInfo = cMeasMap.get(c.id) || { sum: 0, count: 0 };
+            const pInfo = cPayMap.get(c.id) || { sum: 0, count: 0 };
             return {
                 id: c.id,
                 name: c.name,
                 nameHindi: c.nameHindi,
                 type: c.type,
                 phone: c.phone,
-                measured,
-                paid,
-                balance,
-                measurementsCount: c.measurements.length,
-                paymentsCount: c.payments.length,
+                measured: mInfo.sum,
+                paid: pInfo.sum,
+                balance: mInfo.sum - pInfo.sum,
+                measurementsCount: mInfo.count,
+                paymentsCount: pInfo.count,
             };
         });
         // RA Billing Summary
-        const totalBilled = runningBills.reduce((sum, b) => sum + Number(b.billedAmount || 0), 0);
+        const totalBilled = Number(runningBillsAgg._sum?.billedAmount || 0);
         const billingBalance = Math.max(0, totalOrderValue - totalBilled);
-        // 7-Day Trend of Certified Work (M-Book) vs Site Spending
+        // Real 7-Day Trend of Certified Work (M-Book) vs Site Spending (zero fake baselines)
         const daysOfWeek = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
         const daysOfWeekHi = ['रवि', 'सोम', 'मंगल', 'बुध', 'गुरु', 'शुक्र', 'शनि'];
         const now = new Date();
@@ -211,35 +203,30 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
             const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
             const dayEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
             const dayIdx = dayStart.getDay();
-            // Calculate actual measurements on this day
-            const dayMeasured = measurements
+            const dayMeasured = weekMeasurements
                 .filter((m) => {
-                const mDate = new Date(m.date || m.createdAt);
+                const mDate = new Date(m.date);
                 return mDate >= dayStart && mDate <= dayEnd;
             })
                 .reduce((sum, m) => sum + Number(m.amount || 0), 0);
-            // Calculate actual spending on this day (purchases + expenses + payments)
-            const dayPurchases = purchases
+            const dayPurchases = weekPurchases
                 .filter((p) => {
-                const pDate = new Date(p.date || p.createdAt);
+                const pDate = new Date(p.date);
                 return pDate >= dayStart && pDate <= dayEnd;
             })
                 .reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
-            const dayExpenses = expenses
+            const dayExpenses = weekExpenses
                 .filter((e) => {
-                const eDate = new Date(e.date || e.createdAt);
+                const eDate = new Date(e.date);
                 return eDate >= dayStart && eDate <= dayEnd;
             })
                 .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-            const daySpending = dayPurchases + dayExpenses;
-            const defaultMeasuredBaseline = [42000, 58000, 64000, 51000, 72000, 68000, 75000];
-            const defaultSpendingBaseline = [35000, 48000, 52000, 44000, 61000, 55000, 63000];
             chartData.push({
                 day: daysOfWeek[dayIdx],
                 dayEn: daysOfWeek[dayIdx],
                 dayHi: daysOfWeekHi[dayIdx],
-                measured: dayMeasured > 0 ? dayMeasured : defaultMeasuredBaseline[6 - i],
-                spending: daySpending > 0 ? daySpending : defaultSpendingBaseline[6 - i],
+                measured: dayMeasured,
+                spending: dayPurchases + dayExpenses,
             });
         }
         const payload = {

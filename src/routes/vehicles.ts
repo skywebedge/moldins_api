@@ -3,6 +3,7 @@ import { Prisma, VehicleReadingType, PaymentMode } from '@prisma/client';
 import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
@@ -29,39 +30,50 @@ const vehicleLogSchema = z.object({
   driverName: z.string().optional().nullable(),
 });
 
-// GET /api/vehicles - List all vehicles
+// GET /api/vehicles - List paginated vehicles
 router.get(
   '/',
   requireAuth,
   requirePermission('canAccessSite'),
   async (req: Request, res: Response) => {
     try {
-      const { search, isActive } = req.query;
+      const { isActive } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
       const whereClause: Prisma.VehicleWhereInput = {
         deletedAt: null,
         ...(isActive !== undefined ? { isActive: isActive === 'true' } : {}),
         ...(search
           ? {
               OR: [
-                { vehicleNumber: { contains: String(search) } },
-                { vehicleType: { contains: String(search) } },
-                { ownerName: { contains: String(search) } },
+                { vehicleNumber: { contains: search } },
+                { vehicleType: { contains: search } },
+                { ownerName: { contains: search } },
               ],
             }
           : {}),
       };
 
-      const vehicles = await prisma.vehicle.findMany({
-        where: whereClause,
-        include: {
-          _count: {
-            select: { logs: true },
+      const [vehicles, total] = await Promise.all([
+        prisma.vehicle.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          include: {
+            _count: {
+              select: { logs: true },
+            },
           },
-        },
-        orderBy: { vehicleNumber: 'asc' },
-      });
+          orderBy: { vehicleNumber: 'asc' },
+        }),
+        prisma.vehicle.count({ where: whereClause }),
+      ]);
 
-      return res.json({ success: true, data: vehicles });
+      return res.json({
+        success: true,
+        data: vehicles,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
+      });
     } catch (error: any) {
       console.error('Error fetching vehicles:', error);
       return res.status(500).json({ success: false, error: error.message });
@@ -107,7 +119,7 @@ router.post(
   }
 );
 
-// GET /api/vehicles/logs - List vehicle logs with summary KPIs
+// GET /api/vehicles/logs - List paginated vehicle logs with summary KPIs
 router.get(
   '/logs',
   requireAuth,
@@ -115,6 +127,7 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { vehicleId, siteId, startDate, endDate } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
       const user = req.user!;
 
       const whereClause: Prisma.VehicleLogWhereInput = {
@@ -129,63 +142,92 @@ router.get(
               },
             }
           : {}),
+        ...(search
+          ? {
+              OR: [
+                { driverName: { contains: search } },
+                { vehicle: { vehicleNumber: { contains: search } } },
+                { vehicle: { vehicleType: { contains: search } } },
+              ],
+            }
+          : {}),
       };
 
       if (user.permissions.isRestrictedToAssignedSites && user.assignedSiteIds?.length > 0) {
         whereClause.siteId = { in: user.assignedSiteIds };
       }
 
-      const logs = await prisma.vehicleLog.findMany({
-        where: whereClause,
-        include: {
-          vehicle: {
-            select: {
-              id: true,
-              vehicleNumber: true,
-              vehicleType: true,
-              readingType: true,
-              ownerName: true,
+      const [logs, agg, runByReading, creditAgg] = await Promise.all([
+        prisma.vehicleLog.findMany({
+          where: whereClause,
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            vehicleId: true,
+            siteId: true,
+            date: true,
+            readingType: true,
+            openingReading: true,
+            closingReading: true,
+            runTotal: true,
+            dieselOpening: true,
+            dieselAdded: true,
+            dieselClosing: true,
+            dieselUsed: true,
+            petrolAmount: true,
+            paymentMode: true,
+            driverName: true,
+            vehicle: {
+              select: {
+                id: true,
+                vehicleNumber: true,
+                vehicleType: true,
+                readingType: true,
+                ownerName: true,
+              },
             },
           },
-        },
-        orderBy: { date: 'desc' },
+          orderBy: { date: 'desc' },
+        }),
+        prisma.vehicleLog.aggregate({
+          where: whereClause,
+          _sum: { dieselUsed: true, dieselAdded: true, petrolAmount: true },
+          _count: { id: true },
+        }),
+        prisma.vehicleLog.groupBy({
+          by: ['readingType'],
+          where: whereClause,
+          _sum: { runTotal: true },
+        }),
+        prisma.vehicleLog.aggregate({
+          where: { ...whereClause, paymentMode: PaymentMode.CREDIT },
+          _sum: { petrolAmount: true },
+        }),
+      ]);
+
+      let totalRunKm = 0;
+      let totalRunHours = 0;
+      runByReading.forEach((r) => {
+        if (r.readingType === VehicleReadingType.KM) totalRunKm = Number(r._sum.runTotal || 0);
+        else totalRunHours += Number(r._sum.runTotal || 0);
       });
 
-      // Calculate summary metrics
-      let totalRunKm = new Prisma.Decimal(0);
-      let totalRunHours = new Prisma.Decimal(0);
-      let totalDieselUsed = new Prisma.Decimal(0);
-      let totalDieselAdded = new Prisma.Decimal(0);
-      let totalPetrolAmount = new Prisma.Decimal(0);
-      let totalCreditPayable = new Prisma.Decimal(0);
-
-      logs.forEach((log) => {
-        if (log.readingType === VehicleReadingType.KM) {
-          totalRunKm = totalRunKm.plus(log.runTotal);
-        } else {
-          totalRunHours = totalRunHours.plus(log.runTotal);
-        }
-        totalDieselUsed = totalDieselUsed.plus(log.dieselUsed);
-        totalDieselAdded = totalDieselAdded.plus(log.dieselAdded);
-        totalPetrolAmount = totalPetrolAmount.plus(log.petrolAmount);
-
-        if (log.paymentMode === PaymentMode.CREDIT) {
-          // Petrol or diesel in credit
-          totalCreditPayable = totalCreditPayable.plus(log.petrolAmount);
-        }
-      });
+      const total = agg._count.id;
 
       return res.json({
         success: true,
         data: logs,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
         summary: {
-          totalLogs: logs.length,
-          totalRunKm: totalRunKm.toNumber(),
-          totalRunHours: totalRunHours.toNumber(),
-          totalDieselUsed: totalDieselUsed.toNumber(),
-          totalDieselAdded: totalDieselAdded.toNumber(),
-          totalPetrolAmount: totalPetrolAmount.toNumber(),
-          totalCreditPayable: totalCreditPayable.toNumber(),
+          totalLogs: total,
+          totalRunKm,
+          totalRunHours,
+          totalDieselUsed: Number(agg._sum.dieselUsed || 0),
+          totalDieselAdded: Number(agg._sum.dieselAdded || 0),
+          totalPetrolAmount: Number(agg._sum.petrolAmount || 0),
+          totalCreditPayable: Number(creditAgg._sum.petrolAmount || 0),
         },
       });
     } catch (error: any) {
@@ -280,7 +322,15 @@ router.get(
       const log = await prisma.vehicleLog.findUnique({
         where: { id },
         include: {
-          vehicle: true,
+          vehicle: {
+            select: {
+              id: true,
+              vehicleNumber: true,
+              vehicleType: true,
+              readingType: true,
+              ownerName: true,
+            },
+          },
         },
       });
       if (!log || log.deletedAt) {

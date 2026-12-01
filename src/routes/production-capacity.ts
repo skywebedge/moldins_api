@@ -2,6 +2,7 @@ import express, { Request, Response } from 'express';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import prisma from '../prisma';
 import { calculateProductionCapacity } from '../services/productionCapacity';
+import { getLatestProductionGradeMap } from '../utils/productGradeSync';
 
 const router = express.Router();
 
@@ -86,6 +87,7 @@ router.get(
 
       const productRows = [];
       let totalAlerts = 0;
+      const gradeMap = await getLatestProductionGradeMap(products.map((p) => p.id));
 
       for (const prod of products) {
         const ordered = productOrderMap.get(prod.id) || 0;
@@ -107,7 +109,7 @@ router.get(
         productRows.push({
           productId: prod.id,
           productName: prod.name,
-          grade: prod.grade,
+          grade: gradeMap.get(prod.id) || prod.grade,
           size: prod.size,
           pendingOrder,
           canMake,

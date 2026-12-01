@@ -25,26 +25,11 @@ router.get(
       const siteWhere = siteId && siteId !== 'ALL' ? { siteId } : {};
       const directSiteWhere = siteId && siteId !== 'ALL' ? { id: siteId } : {};
 
-      const [
-        sites,
-        purchases,
-        contractors,
-        measurements,
-        payments,
-        vehicleLogs,
-        machineDieselLogs,
-        machineWorkLogs,
-        expenses,
-        rentals,
-        maintenances,
-        waterTankers,
-        transfers,
-        inventories,
-        runningBills,
-      ] = await Promise.all([
+      // Execute in controlled batches (max 3-4 queries per batch) with narrow select (no SELECT *)
+      const [sites, purchases, contractors] = await Promise.all([
         prisma.site.findMany({
           where: { ...directSiteWhere, deletedAt: null },
-          include: { milestones: { where: { deletedAt: null } } },
+          select: { id: true, name: true, workOrderNo: true, department: true, orderValue: true, status: true },
         }),
         prisma.sitePurchase.findMany({
           where: {
@@ -52,18 +37,34 @@ router.get(
             deletedAt: null,
             ...(dateFilter.gte ? { date: dateFilter } : {}),
           },
-          include: { items: true, site: true },
+          select: {
+            id: true,
+            siteId: true,
+            challanNo: true,
+            date: true,
+            supplierName: true,
+            totalAmount: true,
+            site: { select: { id: true, name: true } },
+            items: { select: { id: true, itemName: true, quantity: true, unit: true, rate: true, amount: true } },
+          },
           orderBy: { date: 'desc' },
+          take: 200,
         }),
         prisma.contractor.findMany({
           where: { deletedAt: null },
-          include: {
+          select: {
+            id: true,
+            name: true,
+            nameHindi: true,
+            type: true,
+            phone: true,
             measurements: {
               where: {
                 ...siteWhere,
                 deletedAt: null,
                 ...(dateFilter.gte ? { date: dateFilter } : {}),
               },
+              select: { amount: true },
             },
             payments: {
               where: {
@@ -71,17 +72,32 @@ router.get(
                 deletedAt: null,
                 ...(dateFilter.gte ? { createdAt: dateFilter } : {}),
               },
+              select: { totalAmount: true },
             },
           },
         }),
+      ]);
+
+      const [measurements, payments, vehicleLogs, machineDieselLogs] = await Promise.all([
         prisma.measurement.findMany({
           where: {
             ...siteWhere,
             deletedAt: null,
             ...(dateFilter.gte ? { date: dateFilter } : {}),
           },
-          include: { contractor: true, site: true },
+          select: {
+            id: true,
+            siteId: true,
+            date: true,
+            workDescription: true,
+            quantity: true,
+            unit: true,
+            amount: true,
+            contractor: { select: { id: true, name: true } },
+            site: { select: { id: true, name: true } },
+          },
           orderBy: { date: 'desc' },
+          take: 200,
         }),
         prisma.sitePayment.findMany({
           where: {
@@ -89,8 +105,18 @@ router.get(
             deletedAt: null,
             ...(dateFilter.gte ? { createdAt: dateFilter } : {}),
           },
-          include: { contractor: true, site: true },
+          select: {
+            id: true,
+            siteId: true,
+            personName: true,
+            totalAmount: true,
+            paymentMode: true,
+            createdAt: true,
+            contractor: { select: { id: true, name: true } },
+            site: { select: { id: true, name: true } },
+          },
           orderBy: { createdAt: 'desc' },
+          take: 200,
         }),
         prisma.vehicleLog.findMany({
           where: {
@@ -98,33 +124,55 @@ router.get(
             deletedAt: null,
             ...(dateFilter.gte ? { date: dateFilter } : {}),
           },
-          include: { vehicle: true },
+          select: {
+            id: true,
+            siteId: true,
+            date: true,
+            readingType: true,
+            runTotal: true,
+            dieselUsed: true,
+            petrolAmount: true,
+            driverName: true,
+            vehicle: { select: { id: true, vehicleNumber: true, vehicleType: true } },
+          },
           orderBy: { date: 'desc' },
+          take: 200,
         }),
         prisma.machineDieselLog.findMany({
           where: {
             deletedAt: null,
             ...(dateFilter.gte ? { date: dateFilter } : {}),
           },
-          orderBy: { date: 'desc' },
-        }),
-        prisma.machineWorkLog.findMany({
-          where: {
-            ...siteWhere,
-            deletedAt: null,
-            ...(dateFilter.gte ? { date: dateFilter } : {}),
+          select: {
+            id: true,
+            machineName: true,
+            date: true,
+            dieselUsed: true,
+            operatingHours: true,
           },
-          include: { site: true },
           orderBy: { date: 'desc' },
+          take: 200,
         }),
+      ]);
+
+      const [expenses, rentals, maintenances, waterTankers] = await Promise.all([
         prisma.siteExpense.findMany({
           where: {
             ...siteWhere,
             deletedAt: null,
             ...(dateFilter.gte ? { date: dateFilter } : {}),
           },
-          include: { site: true },
+          select: {
+            id: true,
+            siteId: true,
+            date: true,
+            expenseType: true,
+            amount: true,
+            description: true,
+            site: { select: { id: true, name: true } },
+          },
           orderBy: { date: 'desc' },
+          take: 200,
         }),
         prisma.siteRental.findMany({
           where: {
@@ -132,8 +180,8 @@ router.get(
             deletedAt: null,
             ...(dateFilter.gte ? { fromDate: dateFilter } : {}),
           },
-          include: { site: true },
-          orderBy: { fromDate: 'desc' },
+          select: { id: true, siteId: true, totalAmount: true },
+          take: 200,
         }),
         prisma.siteMaintenance.findMany({
           where: {
@@ -141,8 +189,8 @@ router.get(
             deletedAt: null,
             ...(dateFilter.gte ? { date: dateFilter } : {}),
           },
-          include: { site: true },
-          orderBy: { date: 'desc' },
+          select: { id: true, siteId: true, amount: true },
+          take: 200,
         }),
         prisma.waterTanker.findMany({
           where: {
@@ -150,9 +198,12 @@ router.get(
             deletedAt: null,
             ...(dateFilter.gte ? { date: dateFilter } : {}),
           },
-          include: { site: true },
-          orderBy: { date: 'desc' },
+          select: { id: true, siteId: true, totalAmount: true },
+          take: 200,
         }),
+      ]);
+
+      const [transfers, inventories, runningBills] = await Promise.all([
         prisma.siteTransfer.findMany({
           where: {
             ...(siteId && siteId !== 'ALL'
@@ -161,13 +212,23 @@ router.get(
             deletedAt: null,
             ...(dateFilter.gte ? { date: dateFilter } : {}),
           },
-          include: { fromSite: true, toSite: true },
-          orderBy: { date: 'desc' },
+          select: { id: true, toSiteId: true, amount: true },
+          take: 200,
         }),
         prisma.siteInventory.findMany({
           where: { ...siteWhere, deletedAt: null },
-          include: { site: true },
+          select: {
+            id: true,
+            siteId: true,
+            itemName: true,
+            category: true,
+            currentStock: true,
+            minStock: true,
+            unit: true,
+            site: { select: { id: true, name: true } },
+          },
           orderBy: { itemName: 'asc' },
+          take: 200,
         }),
         prisma.runningBill.findMany({
           where: {
@@ -175,8 +236,20 @@ router.get(
             deletedAt: null,
             ...(dateFilter.gte ? { date: dateFilter } : {}),
           },
-          include: { site: true },
+          select: {
+            id: true,
+            siteId: true,
+            billNo: true,
+            date: true,
+            billedQty: true,
+            billedAmount: true,
+            paymentReceived: true,
+            billingBalance: true,
+            status: true,
+            site: { select: { id: true, name: true } },
+          },
           orderBy: { date: 'desc' },
+          take: 200,
         }),
       ]);
 
@@ -325,29 +398,46 @@ router.get(
       const siteWhere = siteId && siteId !== 'ALL' ? { siteId } : {};
       const directSiteWhere = siteId && siteId !== 'ALL' ? { id: siteId } : {};
 
-      const [sites, purchases, contractors, vehicleLogs, expenses] = await Promise.all([
-        prisma.site.findMany({ where: { ...directSiteWhere, deletedAt: null } }),
-        prisma.sitePurchase.findMany({
-          where: { ...siteWhere, deletedAt: null },
-          include: { site: true, items: true },
-          orderBy: { date: 'desc' },
+      const [sites, contractors, vehicleLogs, expenses] = await Promise.all([
+        prisma.site.findMany({
+          where: { ...directSiteWhere, deletedAt: null },
+          select: { name: true, workOrderNo: true, department: true, orderValue: true, status: true },
         }),
         prisma.contractor.findMany({
           where: { deletedAt: null },
-          include: {
-            measurements: { where: { ...siteWhere, deletedAt: null } },
-            payments: { where: { ...siteWhere, deletedAt: null } },
+          select: {
+            name: true,
+            type: true,
+            phone: true,
+            measurements: { where: { ...siteWhere, deletedAt: null }, select: { amount: true } },
+            payments: { where: { ...siteWhere, deletedAt: null }, select: { totalAmount: true } },
           },
         }),
         prisma.vehicleLog.findMany({
           where: { ...siteWhere, deletedAt: null },
-          include: { vehicle: true },
+          select: {
+            date: true,
+            driverName: true,
+            readingType: true,
+            runTotal: true,
+            dieselUsed: true,
+            petrolAmount: true,
+            vehicle: { select: { vehicleNumber: true } },
+          },
           orderBy: { date: 'desc' },
+          take: 500,
         }),
         prisma.siteExpense.findMany({
           where: { ...siteWhere, deletedAt: null },
-          include: { site: true },
+          select: {
+            date: true,
+            expenseType: true,
+            description: true,
+            amount: true,
+            site: { select: { name: true } },
+          },
           orderBy: { date: 'desc' },
+          take: 500,
         }),
       ]);
 

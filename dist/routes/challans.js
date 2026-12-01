@@ -9,6 +9,8 @@ const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const daily_production_1 = require("./daily-production");
+const pagination_1 = require("../utils/pagination");
+const productGradeSync_1 = require("../utils/productGradeSync");
 const router = express_1.default.Router();
 const challanVehicleSchema = zod_1.z.object({
     vehicleType: zod_1.z.string().default('Tractor'),
@@ -55,10 +57,11 @@ async function generateChallanNumber() {
     const year = new Date().getFullYear();
     return `DC-${year}-${String(count + 1).padStart(4, '0')}`;
 }
-// GET /api/challans - List delivery challans
+// GET /api/challans - List paginated delivery challans
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { partyId, orderId, startDate, endDate, search } = req.query;
+        const { partyId, orderId, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(partyId ? { partyId: String(partyId) } : {}),
@@ -74,37 +77,49 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             ...(search
                 ? {
                     OR: [
-                        { challanNo: { contains: String(search) } },
-                        { party: { name: { contains: String(search) } } },
-                        { tractorOwnerName: { contains: String(search) } },
-                        { siteSupervisorName: { contains: String(search) } },
+                        { challanNo: { contains: search } },
+                        { party: { name: { contains: search } } },
+                        { tractorOwnerName: { contains: search } },
+                        { siteSupervisorName: { contains: search } },
                     ],
                 }
                 : {}),
         };
-        const challans = await prisma_1.default.deliveryChallan.findMany({
-            where,
-            orderBy: { date: 'desc' },
-            include: {
-                party: {
-                    select: { id: true, name: true, nameHindi: true, phone: true, address: true, gstin: true },
-                },
-                order: {
-                    select: { id: true, orderNo: true, status: true, totalOrderedPcs: true, pendingPcs: true },
-                },
-                vehicles: true,
-                items: {
-                    include: {
-                        product: {
-                            select: { id: true, name: true, code: true, unit: true, size: true, grade: true },
+        const [challans, total] = await Promise.all([
+            prisma_1.default.deliveryChallan.findMany({
+                where,
+                orderBy: { date: 'desc' },
+                skip,
+                take: limit,
+                include: {
+                    party: {
+                        select: { id: true, name: true, nameHindi: true, phone: true, address: true, gstin: true },
+                    },
+                    order: {
+                        select: { id: true, orderNo: true, status: true, totalOrderedPcs: true, pendingPcs: true },
+                    },
+                    vehicles: true,
+                    items: {
+                        include: {
+                            product: {
+                                select: { id: true, name: true, code: true, unit: true, size: true, grade: true },
+                            },
                         },
                     },
                 },
-            },
-        });
+            }),
+            prisma_1.default.deliveryChallan.count({ where }),
+        ]);
+        const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(challans.flatMap((c) => c.items.map((it) => it.productId)));
+        const syncedChallans = challans.map((c) => ({
+            ...c,
+            items: (0, productGradeSync_1.applyGradeMapToLineItems)(c.items, gradeMap),
+        }));
         return res.json({
             success: true,
-            data: challans,
+            data: syncedChallans,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {
@@ -142,9 +157,22 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 error: 'डिलीवरी चालान नहीं मिला',
             });
         }
+        const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)([
+            ...challan.items.map((it) => it.productId),
+            ...(challan.order?.items.map((it) => it.productId) || []),
+        ]);
         return res.json({
             success: true,
-            data: challan,
+            data: {
+                ...challan,
+                items: (0, productGradeSync_1.applyGradeMapToLineItems)(challan.items, gradeMap),
+                order: challan.order
+                    ? {
+                        ...challan.order,
+                        items: (0, productGradeSync_1.applyGradeMapToLineItems)(challan.order.items, gradeMap),
+                    }
+                    : challan.order,
+            },
         });
     }
     catch (error) {

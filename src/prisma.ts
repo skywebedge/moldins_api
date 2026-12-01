@@ -5,14 +5,36 @@ declare global {
   var prisma: PrismaClient | undefined;
 }
 
-export const prisma =
-  global.prisma ||
-  new PrismaClient({
-    log: process.env.NODE_ENV === 'development' ? ['query', 'error', 'warn'] : ['error'],
+function createPrismaClient(): PrismaClient {
+  const client = new PrismaClient({
+    log: [
+      { emit: 'event', level: 'query' },
+      { emit: 'stdout', level: 'error' },
+      { emit: 'stdout', level: 'warn' },
+    ],
   });
 
-if (process.env.NODE_ENV !== 'production') {
-  global.prisma = prisma;
+  // Query performance monitor: Logs any DB query taking > 300ms
+  client.$use(async (params, next) => {
+    const before = Date.now();
+    const result = await next(params);
+    const after = Date.now();
+    const duration = after - before;
+
+    if (duration > 300) {
+      console.warn(
+        `⚠️ [SLOW DB QUERY] ${params.model || 'Raw'}.${params.action} took ${duration}ms (target: <300ms)`
+      );
+    }
+    return result;
+  });
+
+  return client;
 }
+
+export const prisma = global.prisma || createPrismaClient();
+
+// Always store singleton globally across requests and reloads
+global.prisma = prisma;
 
 export default prisma;

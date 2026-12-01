@@ -8,6 +8,7 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const subContractorWorkSchema = zod_1.z.object({
     subContractorId: zod_1.z.string().min(1, 'सब-ठेकेदार चुनना आवश्यक है'),
@@ -23,10 +24,11 @@ const subContractorWorkSchema = zod_1.z.object({
     paymentMode: zod_1.z.nativeEnum(client_1.PaymentMode).default(client_1.PaymentMode.CASH),
     remarks: zod_1.z.string().optional().nullable(),
 });
-// GET /api/sub-contractors - List ledger entries with contractor details & balance
+// GET /api/sub-contractors - List paginated ledger entries with contractor details & balance
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { subContractorId, startDate, endDate, search } = req.query;
+        const { subContractorId, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(subContractorId ? { subContractorId: String(subContractorId) } : {}),
@@ -41,21 +43,26 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             ...(search
                 ? {
                     OR: [
-                        { itemWork: { contains: String(search) } },
-                        { subContractor: { name: { contains: String(search) } } },
+                        { itemWork: { contains: search } },
+                        { subContractor: { name: { contains: search } } },
                     ],
                 }
                 : {}),
         };
-        const entries = await prisma_1.default.subContractorLedger.findMany({
-            where,
-            orderBy: { date: 'desc' },
-            include: {
-                subContractor: {
-                    select: { id: true, name: true, nameHindi: true, phone: true },
+        const [entries, total] = await Promise.all([
+            prisma_1.default.subContractorLedger.findMany({
+                where,
+                orderBy: { date: 'desc' },
+                skip,
+                take: limit,
+                include: {
+                    subContractor: {
+                        select: { id: true, name: true, nameHindi: true, phone: true },
+                    },
                 },
-            },
-        });
+            }),
+            prisma_1.default.subContractorLedger.count({ where }),
+        ]);
         // Calculate summary totals per sub-contractor
         const summaryByContractor = {};
         for (const e of entries) {
@@ -72,6 +79,8 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             success: true,
             data: entries,
             summary: Object.values(summaryByContractor),
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
     }
     catch (error) {

@@ -3,12 +3,21 @@ import { z } from 'zod';
 import { AttendanceStatus, PaymentMode, AuditAction, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
 const staffSchema = z.object({
-  name: z.string().min(1, 'नाम आवश्यक है (Name is required)'),
+  name: z.string().min(1, 'Name is required'),
   phone: z.string().optional().nullable(),
+  aadharNumber: z.string().optional().nullable(),
+  aadharPhotoUrl: z.string().optional().nullable(),
+  pan: z.string().optional().nullable(),
+  panPhotoUrl: z.string().optional().nullable(),
+  bankPassbookPhotoUrl: z.string().optional().nullable(),
+  bankName: z.string().optional().nullable(),
+  accountNumber: z.string().optional().nullable(),
+  ifscCode: z.string().optional().nullable(),
   role: z.string().default('Worker'),
   salaryType: z.enum(['DAILY', 'MONTHLY']).default('DAILY'),
   dailyRate: z.union([z.number(), z.string()]).default(450),
@@ -83,7 +92,15 @@ router.post(
       const staff = await prisma.staff.create({
         data: {
           name: data.name,
-          phone: data.phone,
+          phone: data.phone || null,
+          aadharNumber: data.aadharNumber || null,
+          aadharPhotoUrl: data.aadharPhotoUrl || null,
+          pan: data.pan || null,
+          panPhotoUrl: data.panPhotoUrl || null,
+          bankPassbookPhotoUrl: data.bankPassbookPhotoUrl || null,
+          bankName: data.bankName || null,
+          accountNumber: data.accountNumber || null,
+          ifscCode: data.ifscCode || null,
           role: data.role,
           salaryType: data.salaryType,
           dailyRate: new Prisma.Decimal(data.dailyRate),
@@ -112,6 +129,14 @@ router.put(
         data: {
           ...(b.name !== undefined ? { name: b.name } : {}),
           ...(b.phone !== undefined ? { phone: b.phone || null } : {}),
+          ...(b.aadharNumber !== undefined ? { aadharNumber: b.aadharNumber || null } : {}),
+          ...(b.aadharPhotoUrl !== undefined ? { aadharPhotoUrl: b.aadharPhotoUrl || null } : {}),
+          ...(b.pan !== undefined ? { pan: b.pan || null } : {}),
+          ...(b.panPhotoUrl !== undefined ? { panPhotoUrl: b.panPhotoUrl || null } : {}),
+          ...(b.bankPassbookPhotoUrl !== undefined ? { bankPassbookPhotoUrl: b.bankPassbookPhotoUrl || null } : {}),
+          ...(b.bankName !== undefined ? { bankName: b.bankName || null } : {}),
+          ...(b.accountNumber !== undefined ? { accountNumber: b.accountNumber || null } : {}),
+          ...(b.ifscCode !== undefined ? { ifscCode: b.ifscCode || null } : {}),
           ...(b.role !== undefined ? { role: b.role } : {}),
           ...(b.salaryType ? { salaryType: b.salaryType } : {}),
           ...(b.dailyRate !== undefined ? { dailyRate: new Prisma.Decimal(b.dailyRate) } : {}),
@@ -119,7 +144,7 @@ router.put(
           ...(b.isActive !== undefined ? { isActive: Boolean(b.isActive) } : {}),
         },
       });
-      return res.json({ success: true, data: updated, message: 'कर्मचारी विवरण अपडेट किया गया' });
+      return res.json({ success: true, data: updated, message: 'Staff member updated successfully' });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });
     }
@@ -154,10 +179,12 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const { staffId, startDate, endDate, date } = req.query;
+      const { page, limit, skip, search } = parsePagination(req.query);
 
       const where: Prisma.AttendanceWhereInput = {
         deletedAt: null,
         ...(staffId ? { staffId: String(staffId) } : {}),
+        ...(search ? { staff: { name: { contains: search } } } : {}),
         ...(date
           ? {
               date: {
@@ -175,13 +202,23 @@ router.get(
           : {}),
       };
 
-      const records = await prisma.attendance.findMany({
-        where,
-        orderBy: { date: 'desc' },
-        include: { staff: true },
-      });
+      const [records, total] = await Promise.all([
+        prisma.attendance.findMany({
+          where,
+          orderBy: { date: 'desc' },
+          skip,
+          take: limit,
+          include: { staff: true },
+        }),
+        prisma.attendance.count({ where }),
+      ]);
 
-      return res.json({ success: true, data: records });
+      return res.json({
+        success: true,
+        data: records,
+        total,
+        pagination: buildPaginationMeta(page, limit, total),
+      });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });
     }

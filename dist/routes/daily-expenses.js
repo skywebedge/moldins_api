@@ -8,6 +8,7 @@ const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const dailyExpenseSchema = zod_1.z.object({
     expenseDate: zod_1.z.string().optional(),
@@ -28,10 +29,11 @@ const cashGivenSchema = zod_1.z.object({
     }),
     remarks: zod_1.z.string().optional().nullable(),
 });
-// GET /api/daily-expenses - List daily expenses
+// GET /api/daily-expenses - List paginated daily expenses
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const { expenseHead, paidBy, startDate, endDate, search } = req.query;
+        const { expenseHead, paidBy, startDate, endDate } = req.query;
+        const { page, limit, skip, search } = (0, pagination_1.parsePagination)(req.query);
         const where = {
             deletedAt: null,
             ...(expenseHead ? { expenseHead: String(expenseHead) } : {}),
@@ -47,18 +49,28 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             ...(search
                 ? {
                     OR: [
-                        { expenseHead: { contains: String(search) } },
-                        { paidBy: { contains: String(search) } },
-                        { remarks: { contains: String(search) } },
+                        { expenseHead: { contains: search } },
+                        { paidBy: { contains: search } },
+                        { remarks: { contains: search } },
                     ],
                 }
                 : {}),
         };
-        const expenses = await prisma_1.default.dailyExpense.findMany({
-            where,
-            orderBy: { expenseDate: 'desc' },
+        const [expenses, total] = await Promise.all([
+            prisma_1.default.dailyExpense.findMany({
+                where,
+                orderBy: { expenseDate: 'desc' },
+                skip,
+                take: limit,
+            }),
+            prisma_1.default.dailyExpense.count({ where }),
+        ]);
+        return res.json({
+            success: true,
+            data: expenses,
+            total,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });
-        return res.json({ success: true, data: expenses });
     }
     catch (error) {
         return res.status(500).json({ success: false, error: error.message });
