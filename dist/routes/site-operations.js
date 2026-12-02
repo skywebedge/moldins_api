@@ -879,9 +879,8 @@ router.put('/maintenance/:id', auth_1.requireAuth, (0, auth_1.requirePermission)
 router.delete('/maintenance/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.siteMaintenance.update({
+        await prisma_1.default.siteMaintenance.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Maintenance record deleted successfully' });
     }
@@ -942,9 +941,8 @@ router.put('/rentals/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('ca
 router.delete('/rentals/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.siteRental.update({
+        await prisma_1.default.siteRental.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Rental record deleted successfully' });
     }
@@ -995,9 +993,8 @@ router.put('/expenses/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('c
 router.delete('/expenses/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.siteExpense.update({
+        await prisma_1.default.siteExpense.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Expense record deleted successfully' });
     }
@@ -1056,9 +1053,8 @@ router.put('/water-tankers/:id', auth_1.requireAuth, (0, auth_1.requirePermissio
 router.delete('/water-tankers/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.waterTanker.update({
+        await prisma_1.default.waterTanker.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Water tanker record deleted successfully' });
     }
@@ -1113,9 +1109,8 @@ router.put('/transfers/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('
 router.delete('/transfers/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.siteTransfer.update({
+        await prisma_1.default.siteTransfer.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Transfer record deleted successfully' });
     }
@@ -1166,9 +1161,8 @@ router.put('/machine-logs/:id', auth_1.requireAuth, (0, auth_1.requirePermission
 router.delete('/machine-logs/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.machineWorkLog.update({
+        await prisma_1.default.machineWorkLog.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Machine log deleted successfully' });
     }
@@ -1228,9 +1222,8 @@ router.put('/machine-diesel/:id', auth_1.requireAuth, (0, auth_1.requirePermissi
 router.delete('/machine-diesel/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.machineDieselLog.update({
+        await prisma_1.default.machineDieselLog.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Diesel log deleted successfully' });
     }

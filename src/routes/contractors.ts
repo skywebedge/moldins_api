@@ -4,6 +4,7 @@ import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { isForeignKeyError } from '../utils/deleteHelper';
 
 const router = express.Router();
 
@@ -210,10 +211,17 @@ router.delete(
         return res.status(404).json({ success: false, error: 'Sub Contractor not found' });
       }
 
-      await prisma.contractor.update({
-        where: { id },
-        data: { deletedAt: new Date() },
-      });
+      try {
+        await prisma.contractor.delete({
+          where: { id },
+        });
+      } catch (err) {
+        if (!isForeignKeyError(err)) throw err;
+        await prisma.contractor.update({
+          where: { id },
+          data: { deletedAt: new Date() },
+        });
+      }
 
       return res.json({ success: true, message: 'Sub Contractor deleted successfully' });
     } catch (error: any) {

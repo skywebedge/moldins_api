@@ -321,9 +321,8 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcce
             return res.status(404).json({ success: false, error: 'मापन प्रविष्टि नहीं मिली' });
         }
         await prisma_1.default.$transaction(async (tx) => {
-            await tx.measurement.update({
+            await tx.measurement.delete({
                 where: { id },
-                data: { deletedAt: new Date() },
             });
             // Rollback contractor balances
             const contractor = await tx.contractor.findUnique({

@@ -406,9 +406,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.sitePurchase.update({
+      await prisma.sitePurchase.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'खरीद चालान सफलतापूर्वक हटाया गया' });
     } catch (error: any) {

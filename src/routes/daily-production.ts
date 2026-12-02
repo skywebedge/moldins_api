@@ -926,13 +926,12 @@ router.put(
             },
           });
 
-          await tx.stockMovement.updateMany({
+          await tx.stockMovement.deleteMany({
             where: {
               referenceType: 'DAILY_PRODUCTION',
               referenceId: id,
               itemType: StockItemType.RAW_MATERIAL,
             },
-            data: { deletedAt: new Date() },
           });
 
           for (const m of b.materials) {
@@ -1008,13 +1007,7 @@ router.delete(
       }
 
       await prisma.$transaction(async (tx) => {
-        // 1. Mark production soft deleted
-        await tx.dailyProduction.update({
-          where: { id },
-          data: { deletedAt: new Date() },
-        });
-
-        // 2. Find and soft delete all linked stock movements
+        // 1. Find and permanently delete all linked stock movements
         const linkedMovements = await tx.stockMovement.findMany({
           where: {
             referenceType: 'DAILY_PRODUCTION',
@@ -1023,12 +1016,16 @@ router.delete(
           },
         });
 
-        await tx.stockMovement.updateMany({
+        await tx.stockMovement.deleteMany({
           where: {
             referenceType: 'DAILY_PRODUCTION',
             referenceId: id,
           },
-          data: { deletedAt: new Date() },
+        });
+
+        // 2. Permanently delete production record
+        await tx.dailyProduction.delete({
+          where: { id },
         });
 
         // 3. Re-sync product stock & latest active production grade
@@ -1054,7 +1051,7 @@ router.delete(
           data: {
             entityType: 'DAILY_PRODUCTION',
             entityId: id,
-            action: AuditAction.SOFT_DELETE,
+            action: AuditAction.DELETE,
             userId: (req as any).user?.id,
             userPhone: (req as any).user?.phone,
             userRole: (req as any).user?.role,

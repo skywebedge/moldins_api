@@ -201,7 +201,7 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcce
         if (!existing) {
             return res.status(404).json({ success: false, message: 'GST bill not found' });
         }
-        await prisma_1.default.gstBill.update({ where: { id: existing.id }, data: { deletedAt: new Date() } });
+        await prisma_1.default.gstBill.delete({ where: { id: existing.id } });
         return res.json({ success: true, message: 'GST bill deleted' });
     }
     catch (error) {

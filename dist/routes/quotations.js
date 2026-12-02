@@ -10,6 +10,7 @@ const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const productGradeSync_1 = require("../utils/productGradeSync");
+const deleteHelper_1 = require("../utils/deleteHelper");
 const router = express_1.default.Router();
 const quotationItemSchema = zod_1.z.object({
     productId: zod_1.z.string().min(1, 'उत्पाद चुनना आवश्यक है (Product is required)'),
@@ -34,9 +35,13 @@ const quotationSchema = zod_1.z.object({
 });
 // Helper: Generate unique Quotation number
 async function generateQuotationNumber() {
-    const count = await prisma_1.default.quotation.count();
     const year = new Date().getFullYear();
-    return `QT-${year}-${String(count + 1).padStart(4, '0')}`;
+    const prefix = `QT-${year}-`;
+    const existing = await prisma_1.default.quotation.findMany({
+        where: { quotationNo: { startsWith: prefix } },
+        select: { quotationNo: true },
+    });
+    return (0, deleteHelper_1.nextSequentialNumber)(prefix, existing.map((q) => q.quotationNo), 4, 0);
 }
 // GET /api/quotations - List paginated quotations
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
@@ -192,6 +197,18 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSal
         const advanceAmount = new client_1.Prisma.Decimal(data.advanceAmount || 0);
         const balanceAmount = totalAmount.sub(advanceAmount);
         const quotationNo = data.quotationNo || (await generateQuotationNumber());
+        if (data.quotationNo) {
+            const dupQuote = await prisma_1.default.quotation.findUnique({ where: { quotationNo } });
+            if (dupQuote) {
+                if (!dupQuote.deletedAt) {
+                    return res.status(400).json({
+                        success: false,
+                        error: `कोटेशन नंबर ${quotationNo} पहले से मौजूद है (Quotation number already exists)`,
+                    });
+                }
+                await prisma_1.default.quotation.delete({ where: { id: dupQuote.id } });
+            }
+        }
         const quotation = await prisma_1.default.$transaction(async (tx) => {
             const quote = await tx.quotation.create({
                 data: {
@@ -274,8 +291,26 @@ const convertToOrderHandler = async (req, res) => {
         // Generate order number if not passed (e.g. PO-118)
         let finalOrderNo = orderNo;
         if (!finalOrderNo) {
-            const orderCount = await prisma_1.default.order.count();
-            finalOrderNo = `PO-${100 + orderCount + 1}`;
+            const existingOrders = await prisma_1.default.order.findMany({
+                where: { orderNo: { startsWith: 'PO-' } },
+                select: { orderNo: true },
+            });
+            finalOrderNo = (0, deleteHelper_1.nextSequentialNumber)('PO-', existingOrders.map((o) => o.orderNo), 0, 100);
+        }
+        else {
+            const dupOrder = await prisma_1.default.order.findUnique({ where: { orderNo: finalOrderNo } });
+            if (dupOrder) {
+                if (!dupOrder.deletedAt) {
+                    return res.status(400).json({
+                        success: false,
+                        error: `ऑर्डर नंबर ${finalOrderNo} पहले से मौजूद है (Order number already exists)`,
+                    });
+                }
+                await prisma_1.default.order.update({
+                    where: { id: dupOrder.id },
+                    data: { orderNo: (0, deleteHelper_1.archiveUniqueValue)(dupOrder.orderNo, dupOrder.id) },
+                });
+            }
         }
         const result = await prisma_1.default.$transaction(async (tx) => {
             // 1. Update quotation status
@@ -413,7 +448,7 @@ router.put('/:id/convert-to-order', auth_1.requireAuth, (0, auth_1.requirePermis
 router.post('/:id/convert-to-order', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSales'), convertToOrderHandler);
 router.put('/:id/convert', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSales'), convertToOrderHandler);
 router.post('/:id/convert', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSales'), convertToOrderHandler);
-// DELETE /api/quotations/:id - Soft delete quotation
+// DELETE /api/quotations/:id - Permanently delete quotation
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSales'), async (req, res) => {
     try {
         const { id } = req.params;
@@ -424,15 +459,14 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
                 error: 'कोटेशन नहीं मिला (Quotation not found)',
             });
         }
-        await prisma_1.default.quotation.update({
+        await prisma_1.default.quotation.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         await prisma_1.default.auditLog.create({
             data: {
                 entityType: 'QUOTATION',
                 entityId: id,
-                action: client_1.AuditAction.SOFT_DELETE,
+                action: client_1.AuditAction.DELETE,
                 userId: req.user?.id,
                 userPhone: req.user?.phone,
                 userRole: req.user?.role,

@@ -9,6 +9,7 @@ const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
+const deleteHelper_1 = require("../utils/deleteHelper");
 const router = express_1.default.Router();
 const partySchema = zod_1.z.object({
     name: zod_1.z.string().min(2, 'Party name must be at least 2 characters.'),
@@ -210,7 +211,7 @@ router.put('/:id', auth_1.requireAuth, async (req, res) => {
         return res.status(500).json({ success: false, message: 'Failed to update party.' });
     }
 });
-// DELETE /api/parties/:id - Soft delete
+// DELETE /api/parties/:id - Permanently delete party (fallback to soft delete if referenced)
 router.delete('/:id', auth_1.requireAuth, async (req, res) => {
     try {
         const existing = await prisma_1.default.party.findFirst({
@@ -219,16 +220,27 @@ router.delete('/:id', auth_1.requireAuth, async (req, res) => {
         if (!existing) {
             return res.status(404).json({ success: false, message: 'Party not found.' });
         }
-        await prisma_1.default.party.update({
-            where: { id: req.params.id },
-            data: { deletedAt: new Date() },
-        });
+        let action = client_1.AuditAction.DELETE;
+        try {
+            await prisma_1.default.party.delete({
+                where: { id: req.params.id },
+            });
+        }
+        catch (err) {
+            if (!(0, deleteHelper_1.isForeignKeyError)(err))
+                throw err;
+            action = client_1.AuditAction.SOFT_DELETE;
+            await prisma_1.default.party.update({
+                where: { id: req.params.id },
+                data: { deletedAt: new Date() },
+            });
+        }
         // Audit Log
         await prisma_1.default.auditLog.create({
             data: {
                 entityType: 'PARTY',
                 entityId: existing.id,
-                action: client_1.AuditAction.SOFT_DELETE,
+                action,
                 userId: req.user?.id,
                 userPhone: req.user?.phone,
                 userRole: req.user?.role,

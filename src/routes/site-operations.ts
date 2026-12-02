@@ -1029,9 +1029,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.siteMaintenance.update({
+      await prisma.siteMaintenance.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Maintenance record deleted successfully' });
     } catch (error: any) {
@@ -1105,9 +1104,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.siteRental.update({
+      await prisma.siteRental.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Rental record deleted successfully' });
     } catch (error: any) {
@@ -1173,9 +1171,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.siteExpense.update({
+      await prisma.siteExpense.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Expense record deleted successfully' });
     } catch (error: any) {
@@ -1247,9 +1244,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.waterTanker.update({
+      await prisma.waterTanker.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Water tanker record deleted successfully' });
     } catch (error: any) {
@@ -1319,9 +1315,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.siteTransfer.update({
+      await prisma.siteTransfer.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Transfer record deleted successfully' });
     } catch (error: any) {
@@ -1387,9 +1382,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.machineWorkLog.update({
+      await prisma.machineWorkLog.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Machine log deleted successfully' });
     } catch (error: any) {
@@ -1462,9 +1456,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.machineDieselLog.update({
+      await prisma.machineDieselLog.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Diesel log deleted successfully' });
     } catch (error: any) {

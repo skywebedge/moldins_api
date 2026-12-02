@@ -160,9 +160,8 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.factoryMaintenance.update({
+        await prisma_1.default.factoryMaintenance.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'रिकॉर्ड हटाया गया' });
     }

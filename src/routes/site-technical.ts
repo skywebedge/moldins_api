@@ -1425,9 +1425,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.boqItem.update({
+      await prisma.boqItem.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'BOQ item deleted successfully' });
     } catch (error: any) {
@@ -1497,9 +1496,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.tender.update({
+      await prisma.tender.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Tender deleted successfully' });
     } catch (error: any) {
@@ -1563,9 +1561,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.competitorTender.update({
+      await prisma.competitorTender.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Competitor tender deleted successfully' });
     } catch (error: any) {
@@ -1627,9 +1624,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.closedTender.update({
+      await prisma.closedTender.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Closed tender deleted successfully' });
     } catch (error: any) {
@@ -1696,9 +1692,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.siteIssue.update({
+      await prisma.siteIssue.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Site issue deleted successfully' });
     } catch (error: any) {
@@ -1763,9 +1758,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.obstruction.update({
+      await prisma.obstruction.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Obstruction deleted successfully' });
     } catch (error: any) {
@@ -1831,9 +1825,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.siteLetter.update({
+      await prisma.siteLetter.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Site letter deleted successfully' });
     } catch (error: any) {
@@ -1899,9 +1892,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.apg.update({
+      await prisma.apg.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'APG record deleted successfully' });
     } catch (error: any) {
@@ -1966,9 +1958,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.bankCommunication.update({
+      await prisma.bankCommunication.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Bank communication deleted successfully' });
     } catch (error: any) {
@@ -2035,9 +2026,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.runningBill.update({
+      await prisma.runningBill.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Running bill deleted successfully' });
     } catch (error: any) {
@@ -2105,9 +2095,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.testingReport.update({
+      await prisma.testingReport.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Testing report deleted successfully' });
     } catch (error: any) {

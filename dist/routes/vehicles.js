@@ -9,6 +9,7 @@ const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
+const deleteHelper_1 = require("../utils/deleteHelper");
 const router = express_1.default.Router();
 const vehicleMasterSchema = zod_1.z.object({
     vehicleNumber: zod_1.z.string().min(1, 'वाहन नंबर आवश्यक है (Vehicle number is required)'),
@@ -83,10 +84,26 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSit
             where: { vehicleNumber: validated.vehicleNumber },
         });
         if (existing) {
-            return res.status(400).json({
-                success: false,
-                error: `वाहन नंबर ${validated.vehicleNumber} पहले से पंजीकृत है (Vehicle number already exists)`,
+            if (!existing.deletedAt) {
+                return res.status(400).json({
+                    success: false,
+                    error: `वाहन नंबर ${validated.vehicleNumber} पहले से पंजीकृत है (Vehicle number already exists)`,
+                });
+            }
+            await prisma_1.default.vehicleLog.deleteMany({
+                where: { vehicleId: existing.id, deletedAt: { not: null } },
             });
+            try {
+                await prisma_1.default.vehicle.delete({ where: { id: existing.id } });
+            }
+            catch (err) {
+                if (!(0, deleteHelper_1.isForeignKeyError)(err))
+                    throw err;
+                await prisma_1.default.vehicle.update({
+                    where: { id: existing.id },
+                    data: { vehicleNumber: (0, deleteHelper_1.archiveUniqueValue)(existing.vehicleNumber, existing.id) },
+                });
+            }
         }
         const vehicle = await prisma_1.default.vehicle.create({
             data: {
@@ -321,6 +338,23 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageS
     try {
         const { id } = req.params;
         const b = req.body;
+        if (b.vehicleNumber !== undefined) {
+            const dup = await prisma_1.default.vehicle.findFirst({
+                where: { vehicleNumber: b.vehicleNumber, id: { not: id } },
+            });
+            if (dup) {
+                if (!dup.deletedAt) {
+                    return res.status(400).json({
+                        success: false,
+                        error: `वाहन नंबर ${b.vehicleNumber} पहले से पंजीकृत है (Vehicle number already exists)`,
+                    });
+                }
+                await prisma_1.default.vehicle.update({
+                    where: { id: dup.id },
+                    data: { vehicleNumber: (0, deleteHelper_1.archiveUniqueValue)(dup.vehicleNumber, dup.id) },
+                });
+            }
+        }
         const updated = await prisma_1.default.vehicle.update({
             where: { id },
             data: {
@@ -334,6 +368,9 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageS
         return res.json({ success: true, data: updated, message: 'वाहन सफलतापूर्वक अपडेट किया गया' });
     }
     catch (error) {
+        if ((0, deleteHelper_1.isUniqueConstraintError)(error)) {
+            return res.status(400).json({ success: false, error: 'वाहन नंबर पहले से पंजीकृत है (Vehicle number already exists)' });
+        }
         console.error('Error updating vehicle:', error);
         return res.status(500).json({ success: false, error: error.message });
     }
@@ -384,13 +421,12 @@ router.put('/logs/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMa
         return res.status(500).json({ success: false, error: error.message });
     }
 });
-// DELETE /api/vehicles/logs/:id - Soft delete vehicle log
+// DELETE /api/vehicles/logs/:id - Permanently delete vehicle log
 router.delete('/logs/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.vehicleLog.update({
+        await prisma_1.default.vehicleLog.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'वाहन लॉग हटाया गया' });
     }
@@ -399,7 +435,7 @@ router.delete('/logs/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('ca
         return res.status(500).json({ success: false, error: error.message });
     }
 });
-// DELETE /api/vehicles/:id - Soft delete vehicle
+// DELETE /api/vehicles/:id - Permanently delete vehicle (fallback to soft delete with released number if logs exist)
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
@@ -409,10 +445,26 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
         if (!vehicle) {
             return res.status(404).json({ success: false, error: 'वाहन नहीं मिला' });
         }
-        await prisma_1.default.vehicle.update({
-            where: { id },
-            data: { deletedAt: new Date(), isActive: false },
+        await prisma_1.default.vehicleLog.deleteMany({
+            where: { vehicleId: id, deletedAt: { not: null } },
         });
+        try {
+            await prisma_1.default.vehicle.delete({
+                where: { id },
+            });
+        }
+        catch (err) {
+            if (!(0, deleteHelper_1.isForeignKeyError)(err))
+                throw err;
+            await prisma_1.default.vehicle.update({
+                where: { id },
+                data: {
+                    deletedAt: new Date(),
+                    isActive: false,
+                    vehicleNumber: (0, deleteHelper_1.archiveUniqueValue)(vehicle.vehicleNumber, id),
+                },
+            });
+        }
         return res.json({
             success: true,
             message: 'वाहन सफलतापूर्वक हटाया गया (Vehicle deleted successfully)',

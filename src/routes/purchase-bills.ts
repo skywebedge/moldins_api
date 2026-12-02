@@ -231,9 +231,8 @@ router.delete(
         return res.status(404).json({ success: false, message: 'Purchase bill not found' });
       }
 
-      await prisma.purchaseBill.update({
+      await prisma.purchaseBill.delete({
         where: { id: req.params.id },
-        data: { deletedAt: new Date() },
       });
 
       return res.json({ success: true, message: 'Purchase bill deleted successfully' });

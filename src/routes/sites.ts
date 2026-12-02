@@ -4,6 +4,7 @@ import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { archiveUniqueValue, isForeignKeyError, isUniqueConstraintError } from '../utils/deleteHelper';
 
 const router = express.Router();
 
@@ -222,14 +223,20 @@ router.post(
     try {
       const parsed = siteSchema.parse(req.body);
 
-      // Check duplicate workOrderNo
+      // Check duplicate workOrderNo (including legacy soft-deleted sites)
       const existing = await prisma.site.findFirst({
-        where: { workOrderNo: parsed.workOrderNo, deletedAt: null },
+        where: { workOrderNo: parsed.workOrderNo },
       });
       if (existing) {
-        return res.status(400).json({
-          success: false,
-          error: `वर्क ऑर्डर नंबर "${parsed.workOrderNo}" पहले से दर्ज है`,
+        if (!existing.deletedAt) {
+          return res.status(400).json({
+            success: false,
+            error: `वर्क ऑर्डर नंबर "${parsed.workOrderNo}" पहले से दर्ज है`,
+          });
+        }
+        await prisma.site.update({
+          where: { id: existing.id },
+          data: { workOrderNo: archiveUniqueValue(existing.workOrderNo, existing.id) },
         });
       }
 
@@ -314,6 +321,9 @@ router.post(
         data: createdSite,
       });
     } catch (error: any) {
+      if (isUniqueConstraintError(error)) {
+        return res.status(400).json({ success: false, error: 'वर्क ऑर्डर नंबर पहले से दर्ज है' });
+      }
       console.error('Error creating site:', error);
       return res.status(400).json({ success: false, error: error.message });
     }
@@ -335,6 +345,24 @@ router.put(
       });
       if (!existing) {
         return res.status(404).json({ success: false, error: 'साइट नहीं मिली' });
+      }
+
+      if (parsed.workOrderNo) {
+        const dupSite = await prisma.site.findFirst({
+          where: { workOrderNo: parsed.workOrderNo, id: { not: id } },
+        });
+        if (dupSite) {
+          if (!dupSite.deletedAt) {
+            return res.status(400).json({
+              success: false,
+              error: `वर्क ऑर्डर नंबर "${parsed.workOrderNo}" पहले से दर्ज है`,
+            });
+          }
+          await prisma.site.update({
+            where: { id: dupSite.id },
+            data: { workOrderNo: archiveUniqueValue(dupSite.workOrderNo, dupSite.id) },
+          });
+        }
       }
 
       const orderValue = parsed.orderValue ?? Number(existing.orderValue);
@@ -378,6 +406,9 @@ router.put(
         data: updatedSite,
       });
     } catch (error: any) {
+      if (isUniqueConstraintError(error)) {
+        return res.status(400).json({ success: false, error: 'वर्क ऑर्डर नंबर पहले से दर्ज है' });
+      }
       console.error('Error updating site:', error);
       return res.status(400).json({ success: false, error: error.message });
     }
@@ -415,7 +446,7 @@ router.put(
   }
 );
 
-// DELETE /api/sites/:id - Soft delete site
+// DELETE /api/sites/:id - Permanently delete site (fallback to soft delete if inter-site transfers exist)
 router.delete(
   '/:id',
   requireAuth,
@@ -423,10 +454,25 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.site.update({
-        where: { id },
-        data: { deletedAt: new Date() },
-      });
+      const existing = await prisma.site.findUnique({ where: { id } });
+      if (!existing || existing.deletedAt) {
+        return res.status(404).json({ success: false, error: 'साइट नहीं मिली (Site not found)' });
+      }
+
+      try {
+        await prisma.site.delete({
+          where: { id },
+        });
+      } catch (err) {
+        if (!isForeignKeyError(err)) throw err;
+        await prisma.site.update({
+          where: { id },
+          data: {
+            deletedAt: new Date(),
+            workOrderNo: archiveUniqueValue(existing.workOrderNo, id),
+          },
+        });
+      }
       return res.json({ success: true, message: 'साइट सफलतापूर्वक हटाई गई' });
     } catch (error: any) {
       console.error('Error deleting site:', error);

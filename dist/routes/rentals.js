@@ -174,9 +174,8 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.factoryRental.update({
+        await prisma_1.default.factoryRental.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'किराया रिकॉर्ड हटाया गया' });
     }

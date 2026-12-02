@@ -294,9 +294,8 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canDele
             return res.status(404).json({ success: false, error: 'भुगतान रिकॉर्ड नहीं मिला' });
         }
         await prisma_1.default.$transaction(async (tx) => {
-            await tx.sitePayment.update({
+            await tx.sitePayment.delete({
                 where: { id },
-                data: { deletedAt: new Date() },
             });
             // Rollback contractor balance if it was approved
             if (payment.contractorId && payment.isApproved) {

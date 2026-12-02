@@ -5,6 +5,7 @@ import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { getLatestProductionGradeMap, applyGradeMapToLineItems } from '../utils/productGradeSync';
+import { archiveUniqueValue, isUniqueConstraintError, nextSequentialNumber } from '../utils/deleteHelper';
 
 const router = express.Router();
 
@@ -33,9 +34,18 @@ const quotationSchema = z.object({
 
 // Helper: Generate unique Quotation number
 async function generateQuotationNumber(): Promise<string> {
-  const count = await prisma.quotation.count();
   const year = new Date().getFullYear();
-  return `QT-${year}-${String(count + 1).padStart(4, '0')}`;
+  const prefix = `QT-${year}-`;
+  const existing = await prisma.quotation.findMany({
+    where: { quotationNo: { startsWith: prefix } },
+    select: { quotationNo: true },
+  });
+  return nextSequentialNumber(
+    prefix,
+    existing.map((q) => q.quotationNo),
+    4,
+    0
+  );
 }
 
 // GET /api/quotations - List paginated quotations
@@ -225,6 +235,18 @@ router.post(
       const balanceAmount = totalAmount.sub(advanceAmount);
 
       const quotationNo = data.quotationNo || (await generateQuotationNumber());
+      if (data.quotationNo) {
+        const dupQuote = await prisma.quotation.findUnique({ where: { quotationNo } });
+        if (dupQuote) {
+          if (!dupQuote.deletedAt) {
+            return res.status(400).json({
+              success: false,
+              error: `कोटेशन नंबर ${quotationNo} पहले से मौजूद है (Quotation number already exists)`,
+            });
+          }
+          await prisma.quotation.delete({ where: { id: dupQuote.id } });
+        }
+      }
 
       const quotation = await prisma.$transaction(async (tx) => {
         const quote = await tx.quotation.create({
@@ -316,8 +338,30 @@ const convertToOrderHandler = async (req: Request, res: Response) => {
       // Generate order number if not passed (e.g. PO-118)
       let finalOrderNo = orderNo;
       if (!finalOrderNo) {
-        const orderCount = await prisma.order.count();
-        finalOrderNo = `PO-${100 + orderCount + 1}`;
+        const existingOrders = await prisma.order.findMany({
+          where: { orderNo: { startsWith: 'PO-' } },
+          select: { orderNo: true },
+        });
+        finalOrderNo = nextSequentialNumber(
+          'PO-',
+          existingOrders.map((o) => o.orderNo),
+          0,
+          100
+        );
+      } else {
+        const dupOrder = await prisma.order.findUnique({ where: { orderNo: finalOrderNo } });
+        if (dupOrder) {
+          if (!dupOrder.deletedAt) {
+            return res.status(400).json({
+              success: false,
+              error: `ऑर्डर नंबर ${finalOrderNo} पहले से मौजूद है (Order number already exists)`,
+            });
+          }
+          await prisma.order.update({
+            where: { id: dupOrder.id },
+            data: { orderNo: archiveUniqueValue(dupOrder.orderNo, dupOrder.id) },
+          });
+        }
       }
 
       const result = await prisma.$transaction(async (tx) => {
@@ -476,7 +520,7 @@ router.post('/:id/convert-to-order', requireAuth, requirePermission('canManageSa
 router.put('/:id/convert', requireAuth, requirePermission('canManageSales'), convertToOrderHandler);
 router.post('/:id/convert', requireAuth, requirePermission('canManageSales'), convertToOrderHandler);
 
-// DELETE /api/quotations/:id - Soft delete quotation
+// DELETE /api/quotations/:id - Permanently delete quotation
 router.delete(
   '/:id',
   requireAuth,
@@ -493,16 +537,15 @@ router.delete(
         });
       }
 
-      await prisma.quotation.update({
+      await prisma.quotation.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
 
       await prisma.auditLog.create({
         data: {
           entityType: 'QUOTATION',
           entityId: id,
-          action: AuditAction.SOFT_DELETE,
+          action: AuditAction.DELETE,
           userId: (req as any).user?.id,
           userPhone: (req as any).user?.phone,
           userRole: (req as any).user?.role,

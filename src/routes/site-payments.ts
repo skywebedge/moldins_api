@@ -342,9 +342,8 @@ router.delete(
       }
 
       await prisma.$transaction(async (tx) => {
-        await tx.sitePayment.update({
+        await tx.sitePayment.delete({
           where: { id },
-          data: { deletedAt: new Date() },
         });
 
         // Rollback contractor balance if it was approved

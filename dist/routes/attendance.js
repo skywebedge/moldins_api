@@ -9,6 +9,7 @@ const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
+const deleteHelper_1 = require("../utils/deleteHelper");
 const router = express_1.default.Router();
 const staffSchema = zod_1.z.object({
     name: zod_1.z.string().min(1, 'Name is required'),
@@ -135,14 +136,23 @@ router.put('/staff/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canA
         return res.status(500).json({ success: false, error: error.message });
     }
 });
-// DELETE /api/attendance/staff/:id - Soft delete staff
+// DELETE /api/attendance/staff/:id - Permanently delete staff (fallback to soft delete if attendance exists)
 router.delete('/staff/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.staff.update({
-            where: { id },
-            data: { deletedAt: new Date(), isActive: false },
-        });
+        try {
+            await prisma_1.default.staff.delete({
+                where: { id },
+            });
+        }
+        catch (err) {
+            if (!(0, deleteHelper_1.isForeignKeyError)(err))
+                throw err;
+            await prisma_1.default.staff.update({
+                where: { id },
+                data: { deletedAt: new Date(), isActive: false },
+            });
+        }
         return res.json({ success: true, message: 'कर्मचारी हटाया गया' });
     }
     catch (error) {
@@ -344,13 +354,12 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
         return res.status(500).json({ success: false, error: error.message });
     }
 });
-// DELETE /api/attendance/:id - Soft delete
+// DELETE /api/attendance/:id - Permanently delete attendance
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.attendance.update({
+        await prisma_1.default.attendance.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'हाजिरी हटाई गई' });
     }

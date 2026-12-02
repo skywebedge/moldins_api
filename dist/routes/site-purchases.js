@@ -357,9 +357,8 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessS
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.sitePurchase.update({
+        await prisma_1.default.sitePurchase.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'खरीद चालान सफलतापूर्वक हटाया गया' });
     }

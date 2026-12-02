@@ -4,6 +4,7 @@ import { UserRole, MaterialUnit, AuditAction, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission, requireRole } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { archiveUniqueValue, isForeignKeyError } from '../utils/deleteHelper';
 
 const router = express.Router();
 
@@ -56,25 +57,39 @@ router.post(
         return res.status(400).json({ success: false, message: 'Category name must be at least 2 characters long.' });
       }
 
+      const cleanName = name.trim();
       const existing = await prisma.materialCategory.findFirst({
-        where: { name: name.trim(), deletedAt: null },
+        where: { name: cleanName },
       });
-      if (existing) {
+      if (existing && !existing.deletedAt) {
         return res.status(409).json({ success: false, message: 'A category with this name already exists.' });
       }
 
-      const category = await prisma.materialCategory.create({
-        data: {
-          name: name.trim(),
-          nameHindi: null,
-          createdBy: req.user?.id,
+      const includeCounts = {
+        _count: {
+          select: { rawMaterials: { where: { deletedAt: null } } },
         },
-        include: {
-          _count: {
-            select: { rawMaterials: { where: { deletedAt: null } } },
-          },
-        },
-      });
+      };
+
+      const category = existing
+        ? await prisma.materialCategory.update({
+            where: { id: existing.id },
+            data: {
+              name: cleanName,
+              nameHindi: null,
+              deletedAt: null,
+              createdBy: req.user?.id,
+            },
+            include: includeCounts,
+          })
+        : await prisma.materialCategory.create({
+            data: {
+              name: cleanName,
+              nameHindi: null,
+              createdBy: req.user?.id,
+            },
+            include: includeCounts,
+          });
 
       return res.status(201).json({
         success: true,
@@ -82,6 +97,9 @@ router.post(
         message: 'Category created successfully.',
       });
     } catch (error: any) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        return res.status(409).json({ success: false, message: 'A category with this name already exists.' });
+      }
       console.error('Error creating category:', error);
       return res.status(500).json({ success: false, message: 'Failed to save material category.' });
     }
@@ -102,6 +120,7 @@ router.put(
         return res.status(400).json({ success: false, message: 'Category name must be at least 2 characters long.' });
       }
 
+      const cleanName = name.trim();
       const existing = await prisma.materialCategory.findUnique({
         where: { id },
       });
@@ -112,26 +131,35 @@ router.put(
 
       const duplicate = await prisma.materialCategory.findFirst({
         where: {
-          name: name.trim(),
-          deletedAt: null,
+          name: cleanName,
           id: { not: id },
         },
       });
-      if (duplicate) {
+      if (duplicate && !duplicate.deletedAt) {
         return res.status(409).json({ success: false, message: 'Another category with this name already exists.' });
       }
 
-      const updated = await prisma.materialCategory.update({
-        where: { id },
-        data: {
-          name: name.trim(),
-          nameHindi: null,
-        },
-        include: {
-          _count: {
-            select: { rawMaterials: { where: { deletedAt: null } } },
+      const updated = await prisma.$transaction(async (tx) => {
+        if (duplicate && duplicate.deletedAt) {
+          // Release unique name constraint held by soft-deleted record before renaming
+          await tx.materialCategory.update({
+            where: { id: duplicate.id },
+            data: { name: `${duplicate.name.slice(0, 140)}__deleted_${duplicate.id}` },
+          });
+        }
+
+        return tx.materialCategory.update({
+          where: { id },
+          data: {
+            name: cleanName,
+            nameHindi: null,
           },
-        },
+          include: {
+            _count: {
+              select: { rawMaterials: { where: { deletedAt: null } } },
+            },
+          },
+        });
       });
 
       return res.json({
@@ -140,13 +168,16 @@ router.put(
         message: 'Category updated successfully.',
       });
     } catch (error: any) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        return res.status(409).json({ success: false, message: 'Another category with this name already exists.' });
+      }
       console.error('Error updating category:', error);
       return res.status(500).json({ success: false, message: 'Failed to update material category.' });
     }
   }
 );
 
-// DELETE /api/raw-materials/categories/:id - Soft delete category
+// DELETE /api/raw-materials/categories/:id - Permanently delete category (with safe FK fallback)
 router.delete(
   '/categories/:id',
   requireAuth,
@@ -174,10 +205,31 @@ router.delete(
         });
       }
 
-      await prisma.materialCategory.update({
-        where: { id },
-        data: { deletedAt: new Date() },
+      // Remove any unreferenced soft-deleted materials in this category so physical delete succeeds
+      await prisma.rawMaterial.deleteMany({
+        where: {
+          categoryId: id,
+          deletedAt: { not: null },
+          recipeItems: { none: {} },
+          materialEntries: { none: {} },
+        },
       });
+
+      try {
+        await prisma.materialCategory.delete({
+          where: { id },
+        });
+      } catch (err) {
+        if (!isForeignKeyError(err)) throw err;
+        // Historical soft-deleted raw materials still have ledger/recipe references
+        await prisma.materialCategory.update({
+          where: { id },
+          data: {
+            deletedAt: new Date(),
+            name: archiveUniqueValue(existing.name, id),
+          },
+        });
+      }
 
       return res.json({
         success: true,
@@ -433,7 +485,7 @@ router.put(
   }
 );
 
-// DELETE /api/raw-materials/:id - Soft delete raw material
+// DELETE /api/raw-materials/:id - Permanently delete raw material (fallback to soft delete if referenced)
 router.delete(
   '/:id',
   requireAuth,
@@ -448,17 +500,26 @@ router.delete(
         return res.status(404).json({ success: false, message: 'Raw material nahi mila' });
       }
 
-      await prisma.rawMaterial.update({
-        where: { id: req.params.id },
-        data: { deletedAt: new Date() },
-      });
+      let action: AuditAction = AuditAction.DELETE;
+      try {
+        await prisma.rawMaterial.delete({
+          where: { id: req.params.id },
+        });
+      } catch (err) {
+        if (!isForeignKeyError(err)) throw err;
+        action = AuditAction.SOFT_DELETE;
+        await prisma.rawMaterial.update({
+          where: { id: req.params.id },
+          data: { deletedAt: new Date() },
+        });
+      }
 
       // Audit Log
       await prisma.auditLog.create({
         data: {
           entityType: 'RAW_MATERIAL',
           entityId: existing.id,
-          action: AuditAction.SOFT_DELETE,
+          action,
           userId: req.user?.id,
           userPhone: req.user?.phone,
           userRole: req.user?.role,

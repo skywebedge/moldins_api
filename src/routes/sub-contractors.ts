@@ -230,9 +230,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.subContractorLedger.update({
+      await prisma.subContractorLedger.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'खाता रिकॉर्ड हटाया गया' });
     } catch (error: any) {

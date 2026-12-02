@@ -186,9 +186,8 @@ router.delete(
       if (!existing) {
         return res.status(404).json({ success: false, message: 'Payment transaction not found' });
       }
-      await prisma.paymentTransaction.update({
+      await prisma.paymentTransaction.delete({
         where: { id: existing.id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'Payment transaction deleted' });
     } catch (error: any) {

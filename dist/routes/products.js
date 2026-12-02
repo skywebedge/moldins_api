@@ -12,6 +12,7 @@ const pagination_1 = require("../utils/pagination");
 const productGradeSync_1 = require("../utils/productGradeSync");
 const factory_dashboard_1 = require("./factory-dashboard");
 const production_capacity_1 = require("./production-capacity");
+const deleteHelper_1 = require("../utils/deleteHelper");
 const router = express_1.default.Router();
 function toDecimalOrNull(val) {
     if (val === undefined || val === null || val === '')
@@ -152,7 +153,15 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
             where: { code: finalCode },
         });
         if (existingProduct) {
-            finalCode = `${finalCode}-${Date.now().toString().slice(-4)}`;
+            if (existingProduct.deletedAt) {
+                await prisma_1.default.product.update({
+                    where: { id: existingProduct.id },
+                    data: { code: (0, deleteHelper_1.archiveUniqueValue)(finalCode, existingProduct.id) },
+                });
+            }
+            else {
+                finalCode = `${finalCode}-${Date.now().toString().slice(-4)}`;
+            }
         }
         const product = await prisma_1.default.product.create({
             data: {
@@ -226,11 +235,29 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRol
             });
         }
         const { name, code, type, designName, colour, size, length, width, height, thickness, grade, unit, sellingPrice, minStock, weightKg, isFactoryProduct, imageUrl, } = parsed.data;
+        const cleanCode = code !== undefined ? (code ? code.trim() : null) : undefined;
+        if (cleanCode) {
+            const dupCode = await prisma_1.default.product.findFirst({
+                where: { code: cleanCode, id: { not: req.params.id } },
+            });
+            if (dupCode) {
+                if (!dupCode.deletedAt) {
+                    return res.status(400).json({
+                        success: false,
+                        message: 'Product code already exists.',
+                    });
+                }
+                await prisma_1.default.product.update({
+                    where: { id: dupCode.id },
+                    data: { code: (0, deleteHelper_1.archiveUniqueValue)(cleanCode, dupCode.id) },
+                });
+            }
+        }
         const updated = await prisma_1.default.product.update({
             where: { id: req.params.id },
             data: {
                 ...(name !== undefined ? { name } : {}),
-                ...(code !== undefined ? { code: code || null } : {}),
+                ...(cleanCode !== undefined ? { code: cleanCode } : {}),
                 ...(type !== undefined ? { type } : {}),
                 ...(designName !== undefined ? { designName: designName || null } : {}),
                 ...(colour !== undefined ? { colour: colour || null } : {}),
@@ -312,7 +339,7 @@ router.patch('/:id/weight', auth_1.requireAuth, (0, auth_1.requireRole)([client_
         return res.status(500).json({ success: false, message: 'Failed to update weight' });
     }
 });
-// DELETE /api/products/:id - Soft delete product (Owner or Factory Manager)
+// DELETE /api/products/:id - Permanently delete product (fallback to soft delete if referenced)
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.OWNER, client_1.UserRole.FACTORY_MANAGER]), async (req, res) => {
     try {
         const existing = await prisma_1.default.product.findUnique({
@@ -321,21 +348,35 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.User
         if (!existing || existing.deletedAt) {
             return res.status(404).json({ success: false, message: 'Product not found.' });
         }
-        await prisma_1.default.product.update({
-            where: { id: req.params.id },
-            data: { deletedAt: new Date() },
-        });
+        let action = client_1.AuditAction.DELETE;
+        try {
+            await prisma_1.default.product.delete({
+                where: { id: req.params.id },
+            });
+        }
+        catch (err) {
+            if (!(0, deleteHelper_1.isForeignKeyError)(err))
+                throw err;
+            action = client_1.AuditAction.SOFT_DELETE;
+            await prisma_1.default.product.update({
+                where: { id: req.params.id },
+                data: {
+                    deletedAt: new Date(),
+                    ...(existing.code ? { code: (0, deleteHelper_1.archiveUniqueValue)(existing.code, existing.id) } : {}),
+                },
+            });
+        }
         // Audit Log
         await prisma_1.default.auditLog.create({
             data: {
                 entityType: 'PRODUCT',
                 entityId: existing.id,
-                action: client_1.AuditAction.SOFT_DELETE,
+                action,
                 userId: req.user?.id,
                 userPhone: req.user?.phone,
                 userRole: req.user?.role,
                 previousValues: existing,
-                reason: `Product hataya gaya (Soft Deleted): ${existing.name}`,
+                reason: `Product hataya gaya: ${existing.name}`,
             },
         });
         (0, factory_dashboard_1.invalidateFactoryDashboardCache)();

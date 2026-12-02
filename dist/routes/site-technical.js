@@ -1211,9 +1211,8 @@ router.put('/boq/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMan
 router.delete('/boq/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.boqItem.update({
+        await prisma_1.default.boqItem.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'BOQ item deleted successfully' });
     }
@@ -1270,9 +1269,8 @@ router.put('/tenders/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('ca
 router.delete('/tenders/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.tender.update({
+        await prisma_1.default.tender.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Tender deleted successfully' });
     }
@@ -1321,9 +1319,8 @@ router.put('/competitors/:id', auth_1.requireAuth, (0, auth_1.requirePermission)
 router.delete('/competitors/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.competitorTender.update({
+        await prisma_1.default.competitorTender.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Competitor tender deleted successfully' });
     }
@@ -1370,9 +1367,8 @@ router.put('/closed-tenders/:id', auth_1.requireAuth, (0, auth_1.requirePermissi
 router.delete('/closed-tenders/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.closedTender.update({
+        await prisma_1.default.closedTender.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Closed tender deleted successfully' });
     }
@@ -1424,9 +1420,8 @@ router.put('/issues/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('can
 router.delete('/issues/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.siteIssue.update({
+        await prisma_1.default.siteIssue.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Site issue deleted successfully' });
     }
@@ -1476,9 +1471,8 @@ router.put('/obstructions/:id', auth_1.requireAuth, (0, auth_1.requirePermission
 router.delete('/obstructions/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.obstruction.update({
+        await prisma_1.default.obstruction.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Obstruction deleted successfully' });
     }
@@ -1529,9 +1523,8 @@ router.put('/letters/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('ca
 router.delete('/letters/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.siteLetter.update({
+        await prisma_1.default.siteLetter.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Site letter deleted successfully' });
     }
@@ -1582,9 +1575,8 @@ router.put('/apg/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMan
 router.delete('/apg/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.apg.update({
+        await prisma_1.default.apg.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'APG record deleted successfully' });
     }
@@ -1634,9 +1626,8 @@ router.put('/bank-comms/:id', auth_1.requireAuth, (0, auth_1.requirePermission)(
 router.delete('/bank-comms/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.bankCommunication.update({
+        await prisma_1.default.bankCommunication.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Bank communication deleted successfully' });
     }
@@ -1688,9 +1679,8 @@ router.put('/running-bills/:id', auth_1.requireAuth, (0, auth_1.requirePermissio
 router.delete('/running-bills/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.runningBill.update({
+        await prisma_1.default.runningBill.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Running bill deleted successfully' });
     }
@@ -1743,9 +1733,8 @@ router.put('/testing-reports/:id', auth_1.requireAuth, (0, auth_1.requirePermiss
 router.delete('/testing-reports/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSiteEntry'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.testingReport.update({
+        await prisma_1.default.testingReport.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Testing report deleted successfully' });
     }

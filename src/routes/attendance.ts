@@ -4,6 +4,7 @@ import { AttendanceStatus, PaymentMode, AuditAction, Prisma } from '@prisma/clie
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { isForeignKeyError } from '../utils/deleteHelper';
 
 const router = express.Router();
 
@@ -151,7 +152,7 @@ router.put(
   }
 );
 
-// DELETE /api/attendance/staff/:id - Soft delete staff
+// DELETE /api/attendance/staff/:id - Permanently delete staff (fallback to soft delete if attendance exists)
 router.delete(
   '/staff/:id',
   requireAuth,
@@ -159,10 +160,17 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.staff.update({
-        where: { id },
-        data: { deletedAt: new Date(), isActive: false },
-      });
+      try {
+        await prisma.staff.delete({
+          where: { id },
+        });
+      } catch (err) {
+        if (!isForeignKeyError(err)) throw err;
+        await prisma.staff.update({
+          where: { id },
+          data: { deletedAt: new Date(), isActive: false },
+        });
+      }
       return res.json({ success: true, message: 'कर्मचारी हटाया गया' });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });
@@ -403,7 +411,7 @@ router.put(
   }
 );
 
-// DELETE /api/attendance/:id - Soft delete
+// DELETE /api/attendance/:id - Permanently delete attendance
 router.delete(
   '/:id',
   requireAuth,
@@ -411,9 +419,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.attendance.update({
+      await prisma.attendance.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'हाजिरी हटाई गई' });
     } catch (error: any) {

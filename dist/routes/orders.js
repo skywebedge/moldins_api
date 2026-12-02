@@ -10,6 +10,7 @@ const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const productGradeSync_1 = require("../utils/productGradeSync");
+const deleteHelper_1 = require("../utils/deleteHelper");
 const router = express_1.default.Router();
 const orderItemSchema = zod_1.z.object({
     productId: zod_1.z.string().min(1, 'उत्पाद चुनना आवश्यक है (Product is required)'),
@@ -172,13 +173,16 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSal
             });
         }
         const data = parsed.data;
-        // Check unique orderNo
+        // Check unique orderNo (clean up legacy soft-deleted order if present)
         const existingOrder = await prisma_1.default.order.findUnique({ where: { orderNo: data.orderNo } });
-        if (existingOrder && !existingOrder.deletedAt) {
-            return res.status(400).json({
-                success: false,
-                error: `ऑर्डर नंबर ${data.orderNo} पहले से मौजूद है (Order number already exists)`,
-            });
+        if (existingOrder) {
+            if (!existingOrder.deletedAt) {
+                return res.status(400).json({
+                    success: false,
+                    error: `ऑर्डर नंबर ${data.orderNo} पहले से मौजूद है (Order number already exists)`,
+                });
+            }
+            await prisma_1.default.order.delete({ where: { id: existingOrder.id } });
         }
         // Compute AUTO fields
         let totalOrderedPcs = new client_1.Prisma.Decimal(0);
@@ -269,6 +273,23 @@ router.put(['/:id', '/:id/status'], auth_1.requireAuth, (0, auth_1.requirePermis
             });
         }
         const orderId = existing.id;
+        if (b.orderNo && b.orderNo !== existing.orderNo) {
+            const dupOrder = await prisma_1.default.order.findFirst({
+                where: { orderNo: b.orderNo, id: { not: orderId } },
+            });
+            if (dupOrder) {
+                if (!dupOrder.deletedAt) {
+                    return res.status(400).json({
+                        success: false,
+                        error: `ऑर्डर नंबर ${b.orderNo} पहले से मौजूद है (Order number already exists)`,
+                    });
+                }
+                await prisma_1.default.order.update({
+                    where: { id: dupOrder.id },
+                    data: { orderNo: (0, deleteHelper_1.archiveUniqueValue)(dupOrder.orderNo, dupOrder.id) },
+                });
+            }
+        }
         const updated = await prisma_1.default.order.update({
             where: { id: orderId },
             data: {
@@ -314,6 +335,12 @@ router.put(['/:id', '/:id/status'], auth_1.requireAuth, (0, auth_1.requirePermis
         });
     }
     catch (error) {
+        if ((0, deleteHelper_1.isUniqueConstraintError)(error)) {
+            return res.status(400).json({
+                success: false,
+                error: 'ऑर्डर नंबर पहले से मौजूद है (Order number already exists)',
+            });
+        }
         console.error('Error updating order:', error);
         return res.status(500).json({
             success: false,
@@ -322,7 +349,7 @@ router.put(['/:id', '/:id/status'], auth_1.requireAuth, (0, auth_1.requirePermis
         });
     }
 });
-// DELETE /api/orders/:id - Soft delete order
+// DELETE /api/orders/:id - Permanently delete order
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSales'), async (req, res) => {
     try {
         const { id } = req.params;
@@ -333,15 +360,14 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
                 error: 'ऑर्डर नहीं मिला (Order not found)',
             });
         }
-        await prisma_1.default.order.update({
+        await prisma_1.default.order.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         await prisma_1.default.auditLog.create({
             data: {
                 entityType: 'ORDER',
                 entityId: id,
-                action: client_1.AuditAction.SOFT_DELETE,
+                action: client_1.AuditAction.DELETE,
                 userId: req.user?.id,
                 userPhone: req.user?.phone,
                 userRole: req.user?.role,

@@ -200,9 +200,8 @@ router.get('/daybook', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
 router.delete('/cash-given/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canDeleteMoney'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.cashGiven.update({
+        await prisma_1.default.cashGiven.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'आवक / रोकड़ रिकॉर्ड हटाया गया' });
     }
@@ -292,13 +291,12 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
         return res.status(500).json({ success: false, error: error.message });
     }
 });
-// DELETE /api/daily-expenses/:id - Owner only money deletion (Soft delete)
+// DELETE /api/daily-expenses/:id - Owner only money deletion
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canDeleteMoney'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.dailyExpense.update({
+        await prisma_1.default.dailyExpense.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'खर्च रिकॉर्ड हटाया गया' });
     }

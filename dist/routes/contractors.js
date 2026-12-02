@@ -9,6 +9,7 @@ const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
+const deleteHelper_1 = require("../utils/deleteHelper");
 const router = express_1.default.Router();
 const contractorSchema = zod_1.z.object({
     name: zod_1.z.string().min(1, 'Sub Contractor / Labour name is required'),
@@ -179,10 +180,19 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcce
         if (!contractor) {
             return res.status(404).json({ success: false, error: 'Sub Contractor not found' });
         }
-        await prisma_1.default.contractor.update({
-            where: { id },
-            data: { deletedAt: new Date() },
-        });
+        try {
+            await prisma_1.default.contractor.delete({
+                where: { id },
+            });
+        }
+        catch (err) {
+            if (!(0, deleteHelper_1.isForeignKeyError)(err))
+                throw err;
+            await prisma_1.default.contractor.update({
+                where: { id },
+                data: { deletedAt: new Date() },
+            });
+        }
         return res.json({ success: true, message: 'Sub Contractor deleted successfully' });
     }
     catch (error) {

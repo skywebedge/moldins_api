@@ -263,11 +263,6 @@ router.delete(
       }
 
       await prisma.$transaction(async (tx) => {
-        await tx.mouldBreakage.update({
-          where: { id },
-          data: { deletedAt: new Date() },
-        });
-
         const linkedMovements = await tx.stockMovement.findMany({
           where: {
             referenceType: 'MOULD_BREAKAGE',
@@ -277,12 +272,11 @@ router.delete(
         });
 
         if (linkedMovements.length > 0) {
-          await tx.stockMovement.updateMany({
+          await tx.stockMovement.deleteMany({
             where: {
               referenceType: 'MOULD_BREAKAGE',
               referenceId: id,
             },
-            data: { deletedAt: new Date() },
           });
 
           for (const mov of linkedMovements) {
@@ -292,11 +286,15 @@ router.delete(
           }
         }
 
+        await tx.mouldBreakage.delete({
+          where: { id },
+        });
+
         await tx.auditLog.create({
           data: {
             entityType: 'MOULD_BREAKAGE',
             entityId: id,
-            action: AuditAction.SOFT_DELETE,
+            action: AuditAction.DELETE,
             userId: (req as any).user?.id,
             userPhone: (req as any).user?.phone,
             userRole: (req as any).user?.role,
@@ -562,16 +560,15 @@ router.delete(
         });
       }
 
-      await prisma.electricityReading.update({
+      await prisma.electricityReading.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
 
       await prisma.auditLog.create({
         data: {
           entityType: 'ELECTRICITY_READING',
           entityId: id,
-          action: AuditAction.SOFT_DELETE,
+          action: AuditAction.DELETE,
           userId: (req as any).user?.id,
           userPhone: (req as any).user?.phone,
           userRole: (req as any).user?.role,

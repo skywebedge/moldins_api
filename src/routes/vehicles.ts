@@ -4,6 +4,7 @@ import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { archiveUniqueValue, isForeignKeyError, isUniqueConstraintError } from '../utils/deleteHelper';
 
 const router = express.Router();
 
@@ -95,10 +96,24 @@ router.post(
       });
 
       if (existing) {
-        return res.status(400).json({
-          success: false,
-          error: `वाहन नंबर ${validated.vehicleNumber} पहले से पंजीकृत है (Vehicle number already exists)`,
+        if (!existing.deletedAt) {
+          return res.status(400).json({
+            success: false,
+            error: `वाहन नंबर ${validated.vehicleNumber} पहले से पंजीकृत है (Vehicle number already exists)`,
+          });
+        }
+        await prisma.vehicleLog.deleteMany({
+          where: { vehicleId: existing.id, deletedAt: { not: null } },
         });
+        try {
+          await prisma.vehicle.delete({ where: { id: existing.id } });
+        } catch (err) {
+          if (!isForeignKeyError(err)) throw err;
+          await prisma.vehicle.update({
+            where: { id: existing.id },
+            data: { vehicleNumber: archiveUniqueValue(existing.vehicleNumber, existing.id) },
+          });
+        }
       }
 
       const vehicle = await prisma.vehicle.create({
@@ -373,6 +388,23 @@ router.put(
     try {
       const { id } = req.params;
       const b = req.body;
+      if (b.vehicleNumber !== undefined) {
+        const dup = await prisma.vehicle.findFirst({
+          where: { vehicleNumber: b.vehicleNumber, id: { not: id } },
+        });
+        if (dup) {
+          if (!dup.deletedAt) {
+            return res.status(400).json({
+              success: false,
+              error: `वाहन नंबर ${b.vehicleNumber} पहले से पंजीकृत है (Vehicle number already exists)`,
+            });
+          }
+          await prisma.vehicle.update({
+            where: { id: dup.id },
+            data: { vehicleNumber: archiveUniqueValue(dup.vehicleNumber, dup.id) },
+          });
+        }
+      }
       const updated = await prisma.vehicle.update({
         where: { id },
         data: {
@@ -385,6 +417,9 @@ router.put(
       });
       return res.json({ success: true, data: updated, message: 'वाहन सफलतापूर्वक अपडेट किया गया' });
     } catch (error: any) {
+      if (isUniqueConstraintError(error)) {
+        return res.status(400).json({ success: false, error: 'वाहन नंबर पहले से पंजीकृत है (Vehicle number already exists)' });
+      }
       console.error('Error updating vehicle:', error);
       return res.status(500).json({ success: false, error: error.message });
     }
@@ -439,7 +474,7 @@ router.put(
   }
 );
 
-// DELETE /api/vehicles/logs/:id - Soft delete vehicle log
+// DELETE /api/vehicles/logs/:id - Permanently delete vehicle log
 router.delete(
   '/logs/:id',
   requireAuth,
@@ -447,9 +482,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.vehicleLog.update({
+      await prisma.vehicleLog.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'वाहन लॉग हटाया गया' });
     } catch (error: any) {
@@ -459,7 +493,7 @@ router.delete(
   }
 );
 
-// DELETE /api/vehicles/:id - Soft delete vehicle
+// DELETE /api/vehicles/:id - Permanently delete vehicle (fallback to soft delete with released number if logs exist)
 router.delete(
   '/:id',
   requireAuth,
@@ -474,10 +508,25 @@ router.delete(
         return res.status(404).json({ success: false, error: 'वाहन नहीं मिला' });
       }
 
-      await prisma.vehicle.update({
-        where: { id },
-        data: { deletedAt: new Date(), isActive: false },
+      await prisma.vehicleLog.deleteMany({
+        where: { vehicleId: id, deletedAt: { not: null } },
       });
+
+      try {
+        await prisma.vehicle.delete({
+          where: { id },
+        });
+      } catch (err) {
+        if (!isForeignKeyError(err)) throw err;
+        await prisma.vehicle.update({
+          where: { id },
+          data: {
+            deletedAt: new Date(),
+            isActive: false,
+            vehicleNumber: archiveUniqueValue(vehicle.vehicleNumber, id),
+          },
+        });
+      }
 
       return res.json({
         success: true,

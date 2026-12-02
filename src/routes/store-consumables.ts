@@ -286,7 +286,7 @@ router.delete(
       if (!existing) {
         return res.status(404).json({ success: false, message: 'Store item not found' });
       }
-      await prisma.storeConsumable.update({ where: { id: existing.id }, data: { deletedAt: new Date() } });
+      await prisma.storeConsumable.delete({ where: { id: existing.id } });
       return res.json({ success: true, message: 'Store item deleted' });
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message || 'Failed to delete store item' });

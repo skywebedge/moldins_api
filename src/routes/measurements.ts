@@ -362,9 +362,8 @@ router.delete(
       }
 
       await prisma.$transaction(async (tx) => {
-        await tx.measurement.update({
+        await tx.measurement.delete({
           where: { id },
-          data: { deletedAt: new Date() },
         });
 
         // Rollback contractor balances

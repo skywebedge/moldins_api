@@ -11,6 +11,7 @@ const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const permissions_1 = require("../config/permissions");
 const mail_1 = require("../services/mail");
+const deleteHelper_1 = require("../utils/deleteHelper");
 const router = (0, express_1.Router)();
 // All routes here strictly require authentication and OWNER role
 router.use(auth_1.requireAuth);
@@ -124,26 +125,32 @@ router.post('/', async (req, res) => {
         const cleanPhone = phone && phone.trim()
             ? phone.trim()
             : '98' + Math.floor(10000000 + Math.random() * 90000000);
-        // Check if email already registered
+        // Check if email already registered (clean up legacy soft-deleted user if present)
         const existingEmail = await prisma_1.default.user.findFirst({
-            where: { email: cleanEmail, deletedAt: null },
+            where: { email: cleanEmail },
         });
         if (existingEmail) {
-            return res.status(400).json({
-                success: false,
-                message: 'यह ईमेल पता पहले से किसी अन्य खाते में दर्ज है (This email is already registered).',
-            });
+            if (!existingEmail.deletedAt) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'यह ईमेल पता पहले से किसी अन्य खाते में दर्ज है (This email is already registered).',
+                });
+            }
+            await prisma_1.default.user.delete({ where: { id: existingEmail.id } });
         }
         // Check if phone already registered (if provided)
         if (phone && phone.trim()) {
             const existingPhone = await prisma_1.default.user.findFirst({
-                where: { phone: cleanPhone, deletedAt: null },
+                where: { phone: cleanPhone },
             });
             if (existingPhone) {
-                return res.status(400).json({
-                    success: false,
-                    message: 'यह मोबाइल नंबर पहले से दर्ज है (This mobile number is already registered).',
-                });
+                if (!existingPhone.deletedAt) {
+                    return res.status(400).json({
+                        success: false,
+                        message: 'यह मोबाइल नंबर पहले से दर्ज है (This mobile number is already registered).',
+                    });
+                }
+                await prisma_1.default.user.delete({ where: { id: existingPhone.id } });
             }
         }
         const hashedPassword = await bcryptjs_1.default.hash(password, 12);
@@ -193,6 +200,12 @@ router.post('/', async (req, res) => {
         });
     }
     catch (error) {
+        if ((0, deleteHelper_1.isUniqueConstraintError)(error)) {
+            return res.status(400).json({
+                success: false,
+                message: 'यह ईमेल या मोबाइल नंबर पहले से दर्ज है (Email or phone already registered).',
+            });
+        }
         console.error('Create user error:', error);
         return res.status(500).json({
             success: false,
@@ -223,10 +236,36 @@ router.put('/:id', async (req, res) => {
         const updateData = {};
         if (parseResult.data.name !== undefined)
             updateData.name = parseResult.data.name.trim();
-        if (parseResult.data.phone !== undefined)
-            updateData.phone = parseResult.data.phone.trim();
-        if (parseResult.data.email !== undefined)
-            updateData.email = parseResult.data.email ? parseResult.data.email.trim() : null;
+        if (parseResult.data.phone !== undefined) {
+            const cleanPhone = parseResult.data.phone.trim();
+            const dupPhone = await prisma_1.default.user.findFirst({ where: { phone: cleanPhone, id: { not: id } } });
+            if (dupPhone) {
+                if (!dupPhone.deletedAt) {
+                    return res.status(400).json({
+                        success: false,
+                        message: 'यह मोबाइल नंबर पहले से दर्ज है (This mobile number is already registered).',
+                    });
+                }
+                await prisma_1.default.user.delete({ where: { id: dupPhone.id } });
+            }
+            updateData.phone = cleanPhone;
+        }
+        if (parseResult.data.email !== undefined) {
+            const cleanEmail = parseResult.data.email ? parseResult.data.email.trim().toLowerCase() : null;
+            if (cleanEmail) {
+                const dupEmail = await prisma_1.default.user.findFirst({ where: { email: cleanEmail, id: { not: id } } });
+                if (dupEmail) {
+                    if (!dupEmail.deletedAt) {
+                        return res.status(400).json({
+                            success: false,
+                            message: 'यह ईमेल पता पहले से किसी अन्य खाते में दर्ज है (This email is already registered).',
+                        });
+                    }
+                    await prisma_1.default.user.delete({ where: { id: dupEmail.id } });
+                }
+            }
+            updateData.email = cleanEmail;
+        }
         if (parseResult.data.role !== undefined)
             updateData.role = parseResult.data.role;
         if (parseResult.data.isActive !== undefined)
@@ -250,6 +289,7 @@ router.put('/:id', async (req, res) => {
                 updatedAt: true,
             },
         });
+        (0, auth_1.invalidateUserAuthCache)(id);
         // Create AuditLog
         await prisma_1.default.auditLog.create({
             data: {
@@ -278,6 +318,12 @@ router.put('/:id', async (req, res) => {
         });
     }
     catch (error) {
+        if ((0, deleteHelper_1.isUniqueConstraintError)(error)) {
+            return res.status(400).json({
+                success: false,
+                message: 'यह ईमेल या मोबाइल नंबर पहले से दर्ज है (Email or phone already registered).',
+            });
+        }
         console.error('Update user error:', error);
         return res.status(500).json({
             success: false,
@@ -335,7 +381,7 @@ router.post('/:id/reset-password', async (req, res) => {
         });
     }
 });
-// DELETE /api/users/:id - Soft delete user
+// DELETE /api/users/:id - Permanently delete user
 router.delete('/:id', async (req, res) => {
     try {
         const { id } = req.params;
@@ -354,24 +400,21 @@ router.delete('/:id', async (req, res) => {
                 message: 'User nahi mila (User not found)',
             });
         }
-        await prisma_1.default.user.update({
+        await prisma_1.default.user.delete({
             where: { id },
-            data: {
-                deletedAt: new Date(),
-                isActive: false,
-            },
         });
+        (0, auth_1.invalidateUserAuthCache)(id);
         // Create AuditLog
         await prisma_1.default.auditLog.create({
             data: {
                 entityType: 'USER',
                 entityId: id,
-                action: 'SOFT_DELETE',
+                action: 'DELETE',
                 userId: req.user?.id,
                 userPhone: req.user?.phone,
                 userRole: req.user?.role,
                 previousValues: { phone: targetUser.phone, name: targetUser.name, role: targetUser.role },
-                reason: 'User deleted by Owner',
+                reason: 'User permanently deleted by Owner',
             },
         });
         return res.json({

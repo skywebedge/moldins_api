@@ -241,9 +241,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.cashGiven.update({
+      await prisma.cashGiven.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'आवक / रोकड़ रिकॉर्ड हटाया गया' });
     } catch (error: any) {
@@ -355,7 +354,7 @@ router.put(
   }
 );
 
-// DELETE /api/daily-expenses/:id - Owner only money deletion (Soft delete)
+// DELETE /api/daily-expenses/:id - Owner only money deletion
 router.delete(
   '/:id',
   requireAuth,
@@ -363,9 +362,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.dailyExpense.update({
+      await prisma.dailyExpense.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'खर्च रिकॉर्ड हटाया गया' });
     } catch (error: any) {

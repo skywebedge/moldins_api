@@ -315,7 +315,7 @@ async (req, res) => {
         return res.status(500).json({ success: false, message: 'Recipe update nahi ho payi: ' + error.message });
     }
 });
-// DELETE /api/recipes/:id - Soft delete recipe (🔒 STRICTLY OWNER ONLY)
+// DELETE /api/recipes/:id - Permanently delete recipe (🔒 STRICTLY OWNER ONLY)
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.OWNER]), async (req, res) => {
     try {
         const existing = await prisma_1.default.recipe.findFirst({
@@ -324,16 +324,15 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.User
         if (!existing) {
             return res.status(404).json({ success: false, message: 'Recipe nahi mili' });
         }
-        await prisma_1.default.recipe.update({
+        await prisma_1.default.recipe.delete({
             where: { id: req.params.id },
-            data: { deletedAt: new Date() },
         });
         // Audit Log
         await prisma_1.default.auditLog.create({
             data: {
                 entityType: 'RECIPE',
                 entityId: existing.id,
-                action: client_1.AuditAction.SOFT_DELETE,
+                action: client_1.AuditAction.DELETE,
                 userId: req.user?.id,
                 userPhone: req.user?.phone,
                 userRole: req.user?.role,

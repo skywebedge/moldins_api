@@ -850,13 +850,12 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageP
                         deletedAt: null,
                     },
                 });
-                await tx.stockMovement.updateMany({
+                await tx.stockMovement.deleteMany({
                     where: {
                         referenceType: 'DAILY_PRODUCTION',
                         referenceId: id,
                         itemType: client_1.StockItemType.RAW_MATERIAL,
                     },
-                    data: { deletedAt: new Date() },
                 });
                 for (const m of b.materials) {
                     const qty = Number(m.quantity) || 0;
@@ -918,12 +917,7 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
             });
         }
         await prisma_1.default.$transaction(async (tx) => {
-            // 1. Mark production soft deleted
-            await tx.dailyProduction.update({
-                where: { id },
-                data: { deletedAt: new Date() },
-            });
-            // 2. Find and soft delete all linked stock movements
+            // 1. Find and permanently delete all linked stock movements
             const linkedMovements = await tx.stockMovement.findMany({
                 where: {
                     referenceType: 'DAILY_PRODUCTION',
@@ -931,12 +925,15 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
                     deletedAt: null,
                 },
             });
-            await tx.stockMovement.updateMany({
+            await tx.stockMovement.deleteMany({
                 where: {
                     referenceType: 'DAILY_PRODUCTION',
                     referenceId: id,
                 },
-                data: { deletedAt: new Date() },
+            });
+            // 2. Permanently delete production record
+            await tx.dailyProduction.delete({
+                where: { id },
             });
             // 3. Re-sync product stock & latest active production grade
             await syncProductStock(tx, existing.productId);
@@ -959,7 +956,7 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
                 data: {
                     entityType: 'DAILY_PRODUCTION',
                     entityId: id,
-                    action: client_1.AuditAction.SOFT_DELETE,
+                    action: client_1.AuditAction.DELETE,
                     userId: req.user?.id,
                     userPhone: req.user?.phone,
                     userRole: req.user?.role,

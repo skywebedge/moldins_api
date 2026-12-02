@@ -202,9 +202,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.factoryRental.update({
+      await prisma.factoryRental.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'किराया रिकॉर्ड हटाया गया' });
     } catch (error: any) {

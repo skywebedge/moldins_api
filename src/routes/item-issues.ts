@@ -210,9 +210,8 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.itemIssue.update({
+      await prisma.itemIssue.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
       return res.json({ success: true, message: 'इश्यू रिकॉर्ड हटाया गया' });
     } catch (error: any) {

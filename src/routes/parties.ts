@@ -4,6 +4,7 @@ import { PartyType, AuditAction, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { isForeignKeyError } from '../utils/deleteHelper';
 
 const router = express.Router();
 
@@ -243,7 +244,7 @@ router.put('/:id', requireAuth, async (req: Request, res: Response) => {
   }
 });
 
-// DELETE /api/parties/:id - Soft delete
+// DELETE /api/parties/:id - Permanently delete party (fallback to soft delete if referenced)
 router.delete('/:id', requireAuth, async (req: Request, res: Response) => {
   try {
     const existing = await prisma.party.findFirst({
@@ -254,17 +255,26 @@ router.delete('/:id', requireAuth, async (req: Request, res: Response) => {
       return res.status(404).json({ success: false, message: 'Party not found.' });
     }
 
-    await prisma.party.update({
-      where: { id: req.params.id },
-      data: { deletedAt: new Date() },
-    });
+    let action: AuditAction = AuditAction.DELETE;
+    try {
+      await prisma.party.delete({
+        where: { id: req.params.id },
+      });
+    } catch (err) {
+      if (!isForeignKeyError(err)) throw err;
+      action = AuditAction.SOFT_DELETE;
+      await prisma.party.update({
+        where: { id: req.params.id },
+        data: { deletedAt: new Date() },
+      });
+    }
 
     // Audit Log
     await prisma.auditLog.create({
       data: {
         entityType: 'PARTY',
         entityId: existing.id,
-        action: AuditAction.SOFT_DELETE,
+        action,
         userId: req.user?.id,
         userPhone: req.user?.phone,
         userRole: req.user?.role,

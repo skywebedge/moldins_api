@@ -9,6 +9,7 @@ const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
+const deleteHelper_1 = require("../utils/deleteHelper");
 const router = express_1.default.Router();
 const siteSchema = zod_1.z.object({
     name: zod_1.z.string().min(1, 'साइट का नाम आवश्यक है (Site name is required)'),
@@ -197,14 +198,20 @@ router.get('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessS
 router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const parsed = siteSchema.parse(req.body);
-        // Check duplicate workOrderNo
+        // Check duplicate workOrderNo (including legacy soft-deleted sites)
         const existing = await prisma_1.default.site.findFirst({
-            where: { workOrderNo: parsed.workOrderNo, deletedAt: null },
+            where: { workOrderNo: parsed.workOrderNo },
         });
         if (existing) {
-            return res.status(400).json({
-                success: false,
-                error: `वर्क ऑर्डर नंबर "${parsed.workOrderNo}" पहले से दर्ज है`,
+            if (!existing.deletedAt) {
+                return res.status(400).json({
+                    success: false,
+                    error: `वर्क ऑर्डर नंबर "${parsed.workOrderNo}" पहले से दर्ज है`,
+                });
+            }
+            await prisma_1.default.site.update({
+                where: { id: existing.id },
+                data: { workOrderNo: (0, deleteHelper_1.archiveUniqueValue)(existing.workOrderNo, existing.id) },
             });
         }
         const orderValue = parsed.orderValue;
@@ -284,6 +291,9 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSit
         });
     }
     catch (error) {
+        if ((0, deleteHelper_1.isUniqueConstraintError)(error)) {
+            return res.status(400).json({ success: false, error: 'वर्क ऑर्डर नंबर पहले से दर्ज है' });
+        }
         console.error('Error creating site:', error);
         return res.status(400).json({ success: false, error: error.message });
     }
@@ -298,6 +308,23 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessS
         });
         if (!existing) {
             return res.status(404).json({ success: false, error: 'साइट नहीं मिली' });
+        }
+        if (parsed.workOrderNo) {
+            const dupSite = await prisma_1.default.site.findFirst({
+                where: { workOrderNo: parsed.workOrderNo, id: { not: id } },
+            });
+            if (dupSite) {
+                if (!dupSite.deletedAt) {
+                    return res.status(400).json({
+                        success: false,
+                        error: `वर्क ऑर्डर नंबर "${parsed.workOrderNo}" पहले से दर्ज है`,
+                    });
+                }
+                await prisma_1.default.site.update({
+                    where: { id: dupSite.id },
+                    data: { workOrderNo: (0, deleteHelper_1.archiveUniqueValue)(dupSite.workOrderNo, dupSite.id) },
+                });
+            }
         }
         const orderValue = parsed.orderValue ?? Number(existing.orderValue);
         const deductionPct = parsed.deductionPct ?? Number(existing.deductionPct);
@@ -339,6 +366,9 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessS
         });
     }
     catch (error) {
+        if ((0, deleteHelper_1.isUniqueConstraintError)(error)) {
+            return res.status(400).json({ success: false, error: 'वर्क ऑर्डर नंबर पहले से दर्ज है' });
+        }
         console.error('Error updating site:', error);
         return res.status(400).json({ success: false, error: error.message });
     }
@@ -367,14 +397,30 @@ router.put('/:siteId/milestones/:milestoneId', auth_1.requireAuth, (0, auth_1.re
         return res.status(400).json({ success: false, error: error.message });
     }
 });
-// DELETE /api/sites/:id - Soft delete site
+// DELETE /api/sites/:id - Permanently delete site (fallback to soft delete if inter-site transfers exist)
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.site.update({
-            where: { id },
-            data: { deletedAt: new Date() },
-        });
+        const existing = await prisma_1.default.site.findUnique({ where: { id } });
+        if (!existing || existing.deletedAt) {
+            return res.status(404).json({ success: false, error: 'साइट नहीं मिली (Site not found)' });
+        }
+        try {
+            await prisma_1.default.site.delete({
+                where: { id },
+            });
+        }
+        catch (err) {
+            if (!(0, deleteHelper_1.isForeignKeyError)(err))
+                throw err;
+            await prisma_1.default.site.update({
+                where: { id },
+                data: {
+                    deletedAt: new Date(),
+                    workOrderNo: (0, deleteHelper_1.archiveUniqueValue)(existing.workOrderNo, id),
+                },
+            });
+        }
         return res.json({ success: true, message: 'साइट सफलतापूर्वक हटाई गई' });
     }
     catch (error) {

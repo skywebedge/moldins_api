@@ -169,9 +169,8 @@ router.put('/:id/return', auth_1.requireAuth, (0, auth_1.requirePermission)('can
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.itemIssue.update({
+        await prisma_1.default.itemIssue.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'इश्यू रिकॉर्ड हटाया गया' });
     }

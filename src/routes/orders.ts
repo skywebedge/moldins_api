@@ -5,6 +5,7 @@ import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { getLatestProductionGradeMap, applyGradeMapToLineItems } from '../utils/productGradeSync';
+import { archiveUniqueValue, isUniqueConstraintError } from '../utils/deleteHelper';
 
 const router = express.Router();
 
@@ -197,13 +198,16 @@ router.post(
 
       const data = parsed.data;
 
-      // Check unique orderNo
+      // Check unique orderNo (clean up legacy soft-deleted order if present)
       const existingOrder = await prisma.order.findUnique({ where: { orderNo: data.orderNo } });
-      if (existingOrder && !existingOrder.deletedAt) {
-        return res.status(400).json({
-          success: false,
-          error: `ऑर्डर नंबर ${data.orderNo} पहले से मौजूद है (Order number already exists)`,
-        });
+      if (existingOrder) {
+        if (!existingOrder.deletedAt) {
+          return res.status(400).json({
+            success: false,
+            error: `ऑर्डर नंबर ${data.orderNo} पहले से मौजूद है (Order number already exists)`,
+          });
+        }
+        await prisma.order.delete({ where: { id: existingOrder.id } });
       }
 
       // Compute AUTO fields
@@ -311,6 +315,24 @@ router.put(
 
       const orderId = existing.id;
 
+      if (b.orderNo && b.orderNo !== existing.orderNo) {
+        const dupOrder = await prisma.order.findFirst({
+          where: { orderNo: b.orderNo, id: { not: orderId } },
+        });
+        if (dupOrder) {
+          if (!dupOrder.deletedAt) {
+            return res.status(400).json({
+              success: false,
+              error: `ऑर्डर नंबर ${b.orderNo} पहले से मौजूद है (Order number already exists)`,
+            });
+          }
+          await prisma.order.update({
+            where: { id: dupOrder.id },
+            data: { orderNo: archiveUniqueValue(dupOrder.orderNo, dupOrder.id) },
+          });
+        }
+      }
+
       const updated = await prisma.order.update({
         where: { id: orderId },
         data: {
@@ -358,6 +380,12 @@ router.put(
         data: refreshed,
       });
     } catch (error: any) {
+      if (isUniqueConstraintError(error)) {
+        return res.status(400).json({
+          success: false,
+          error: 'ऑर्डर नंबर पहले से मौजूद है (Order number already exists)',
+        });
+      }
       console.error('Error updating order:', error);
       return res.status(500).json({
         success: false,
@@ -368,7 +396,7 @@ router.put(
   }
 );
 
-// DELETE /api/orders/:id - Soft delete order
+// DELETE /api/orders/:id - Permanently delete order
 router.delete(
   '/:id',
   requireAuth,
@@ -385,16 +413,15 @@ router.delete(
         });
       }
 
-      await prisma.order.update({
+      await prisma.order.delete({
         where: { id },
-        data: { deletedAt: new Date() },
       });
 
       await prisma.auditLog.create({
         data: {
           entityType: 'ORDER',
           entityId: id,
-          action: AuditAction.SOFT_DELETE,
+          action: AuditAction.DELETE,
           userId: (req as any).user?.id,
           userPhone: (req as any).user?.phone,
           userRole: (req as any).user?.role,

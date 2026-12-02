@@ -172,9 +172,8 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcce
         if (!existing || existing.deletedAt) {
             return res.status(404).json({ success: false, message: 'Purchase bill not found' });
         }
-        await prisma_1.default.purchaseBill.update({
+        await prisma_1.default.purchaseBill.delete({
             where: { id: req.params.id },
-            data: { deletedAt: new Date() },
         });
         return res.json({ success: true, message: 'Purchase bill deleted successfully' });
     }

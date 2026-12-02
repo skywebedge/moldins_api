@@ -221,10 +221,6 @@ router.delete('/breakage/:id', auth_1.requireAuth, (0, auth_1.requirePermission)
             });
         }
         await prisma_1.default.$transaction(async (tx) => {
-            await tx.mouldBreakage.update({
-                where: { id },
-                data: { deletedAt: new Date() },
-            });
             const linkedMovements = await tx.stockMovement.findMany({
                 where: {
                     referenceType: 'MOULD_BREAKAGE',
@@ -233,12 +229,11 @@ router.delete('/breakage/:id', auth_1.requireAuth, (0, auth_1.requirePermission)
                 },
             });
             if (linkedMovements.length > 0) {
-                await tx.stockMovement.updateMany({
+                await tx.stockMovement.deleteMany({
                     where: {
                         referenceType: 'MOULD_BREAKAGE',
                         referenceId: id,
                     },
-                    data: { deletedAt: new Date() },
                 });
                 for (const mov of linkedMovements) {
                     if (mov.itemType === client_1.StockItemType.FINISHED_PRODUCT) {
@@ -246,11 +241,14 @@ router.delete('/breakage/:id', auth_1.requireAuth, (0, auth_1.requirePermission)
                     }
                 }
             }
+            await tx.mouldBreakage.delete({
+                where: { id },
+            });
             await tx.auditLog.create({
                 data: {
                     entityType: 'MOULD_BREAKAGE',
                     entityId: id,
-                    action: client_1.AuditAction.SOFT_DELETE,
+                    action: client_1.AuditAction.DELETE,
                     userId: req.user?.id,
                     userPhone: req.user?.phone,
                     userRole: req.user?.role,
@@ -472,15 +470,14 @@ router.delete('/electricity/:id', auth_1.requireAuth, (0, auth_1.requirePermissi
                 error: 'मीटर रीडिंग रिकॉर्ड नहीं मिला (Reading not found)',
             });
         }
-        await prisma_1.default.electricityReading.update({
+        await prisma_1.default.electricityReading.delete({
             where: { id },
-            data: { deletedAt: new Date() },
         });
         await prisma_1.default.auditLog.create({
             data: {
                 entityType: 'ELECTRICITY_READING',
                 entityId: id,
-                action: client_1.AuditAction.SOFT_DELETE,
+                action: client_1.AuditAction.DELETE,
                 userId: req.user?.id,
                 userPhone: req.user?.phone,
                 userRole: req.user?.role,

@@ -346,7 +346,7 @@ router.put(
   }
 );
 
-// DELETE /api/recipes/:id - Soft delete recipe (🔒 STRICTLY OWNER ONLY)
+// DELETE /api/recipes/:id - Permanently delete recipe (🔒 STRICTLY OWNER ONLY)
 router.delete(
   '/:id',
   requireAuth,
@@ -361,9 +361,8 @@ router.delete(
         return res.status(404).json({ success: false, message: 'Recipe nahi mili' });
       }
 
-      await prisma.recipe.update({
+      await prisma.recipe.delete({
         where: { id: req.params.id },
-        data: { deletedAt: new Date() },
       });
 
       // Audit Log
@@ -371,7 +370,7 @@ router.delete(
         data: {
           entityType: 'RECIPE',
           entityId: existing.id,
-          action: AuditAction.SOFT_DELETE,
+          action: AuditAction.DELETE,
           userId: req.user?.id,
           userPhone: req.user?.phone,
           userRole: req.user?.role,

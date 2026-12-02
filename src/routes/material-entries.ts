@@ -299,7 +299,7 @@ router.post('/', requireAuth, requirePermission('canManageStock'), async (req: R
   }
 });
 
-// DELETE /api/material-entries/:id - Soft delete entry and reverse stock movement
+// DELETE /api/material-entries/:id - Permanently delete entry and reverse stock movement
 router.delete('/:id', requireAuth, requirePermission('canManageStock'), async (req: Request, res: Response) => {
   try {
     const existing = await prisma.materialEntry.findFirst({
@@ -311,22 +311,19 @@ router.delete('/:id', requireAuth, requirePermission('canManageStock'), async (r
       return res.status(404).json({ success: false, message: 'एंट्री नहीं मिली' });
     }
 
-    // Transaction to soft delete and create reversal stock movement
+    // Transaction to permanently delete entry & linked stock movement, then re-sync stock
     await prisma.$transaction(async (tx) => {
-      // 1. Soft delete entry
-      await tx.materialEntry.update({
-        where: { id: req.params.id },
-        data: { deletedAt: new Date() },
-      });
-
-      // 2. Mark existing movement as deleted
-      await tx.stockMovement.updateMany({
+      // 1. Delete existing movement
+      await tx.stockMovement.deleteMany({
         where: {
           referenceType: 'MATERIAL_ENTRY',
           referenceId: req.params.id,
-          deletedAt: null,
         },
-        data: { deletedAt: new Date() },
+      });
+
+      // 2. Permanently delete entry
+      await tx.materialEntry.delete({
+        where: { id: req.params.id },
       });
 
       // 3. Re-sync raw material stock ledger
@@ -338,12 +335,12 @@ router.delete('/:id', requireAuth, requirePermission('canManageStock'), async (r
       data: {
         entityType: 'MATERIAL_ENTRY',
         entityId: existing.id,
-        action: AuditAction.SOFT_DELETE,
+        action: AuditAction.DELETE,
         userId: req.user?.id,
         userPhone: req.user?.phone,
         userRole: req.user?.role,
         previousValues: existing as any,
-        reason: `माल एंट्री रद्द (Soft Deleted): ${existing.rawMaterial?.name} (${existing.quantity})`,
+        reason: `माल एंट्री हटाई गई: ${existing.rawMaterial?.name} (${existing.quantity})`,
       },
     });
 

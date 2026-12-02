@@ -219,7 +219,7 @@ router.delete(
       if (!existing) {
         return res.status(404).json({ success: false, message: 'GST bill not found' });
       }
-      await prisma.gstBill.update({ where: { id: existing.id }, data: { deletedAt: new Date() } });
+      await prisma.gstBill.delete({ where: { id: existing.id } });
       return res.json({ success: true, message: 'GST bill deleted' });
     } catch (error: any) {
       return res.status(500).json({ success: false, message: error.message || 'Failed to delete GST bill' });

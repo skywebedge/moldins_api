@@ -13,6 +13,7 @@ import { requireAuth, requirePermission } from '../middleware/auth';
 import { syncProductStock } from './daily-production';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { getLatestProductionGradeMap, applyGradeMapToLineItems } from '../utils/productGradeSync';
+import { nextSequentialNumber } from '../utils/deleteHelper';
 
 const router = express.Router();
 
@@ -60,9 +61,18 @@ const deliveryChallanSchema = z.object({
 
 // Helper: Generate unique delivery challan number
 async function generateChallanNumber(): Promise<string> {
-  const count = await prisma.deliveryChallan.count();
   const year = new Date().getFullYear();
-  return `DC-${year}-${String(count + 1).padStart(4, '0')}`;
+  const prefix = `DC-${year}-`;
+  const existing = await prisma.deliveryChallan.findMany({
+    where: { challanNo: { startsWith: prefix } },
+    select: { challanNo: true },
+  });
+  return nextSequentialNumber(
+    prefix,
+    existing.map((c) => c.challanNo),
+    4,
+    0
+  );
 }
 
 // GET /api/challans - List paginated delivery challans
@@ -303,6 +313,18 @@ router.post(
         .add(unloadingCharges);
 
       const challanNo = data.challanNo || (await generateChallanNumber());
+      if (data.challanNo) {
+        const dupChallan = await prisma.deliveryChallan.findUnique({ where: { challanNo } });
+        if (dupChallan) {
+          if (!dupChallan.deletedAt) {
+            return res.status(400).json({
+              success: false,
+              error: `चालान नंबर ${challanNo} पहले से मौजूद है (Challan number already exists)`,
+            });
+          }
+          await prisma.deliveryChallan.delete({ where: { id: dupChallan.id } });
+        }
+      }
 
       // Execute Transaction
       const result = await prisma.$transaction(async (tx) => {
@@ -525,7 +547,7 @@ router.put(
   }
 );
 
-// DELETE /api/challans/:id - Soft delete delivery challan, reverse stock & restore order
+// DELETE /api/challans/:id - Permanently delete delivery challan, reverse stock & restore order
 router.delete(
   '/:id',
   requireAuth,
@@ -547,27 +569,20 @@ router.delete(
       }
 
       await prisma.$transaction(async (tx) => {
-        // 1. Mark challan soft-deleted
-        await tx.deliveryChallan.update({
-          where: { id },
-          data: { deletedAt: new Date() },
-        });
-
-        // 2. Soft-delete linked stock movements
-        await tx.stockMovement.updateMany({
+        // 1. Permanently delete linked stock movements
+        await tx.stockMovement.deleteMany({
           where: {
             referenceType: 'DELIVERY_CHALLAN',
             referenceId: id,
           },
-          data: { deletedAt: new Date() },
         });
 
-        // 3. Re-sync finished product stocks
+        // 2. Re-sync finished product stocks
         for (const item of existing.items) {
           await syncProductStock(tx, item.productId);
         }
 
-        // 4. Reverse linked order quantities (if any)
+        // 3. Reverse linked order quantities (if any)
         if (existing.order) {
           let totalReversedPcs = new Prisma.Decimal(0);
 
@@ -607,7 +622,7 @@ router.delete(
           });
         }
 
-        // 5. Reverse Party Current Balance
+        // 4. Reverse Party Current Balance
         await tx.party.update({
           where: { id: existing.partyId },
           data: {
@@ -617,12 +632,17 @@ router.delete(
           },
         });
 
+        // 5. Permanently delete delivery challan (cascades items & attachments)
+        await tx.deliveryChallan.delete({
+          where: { id },
+        });
+
         // 6. Audit Log
         await tx.auditLog.create({
           data: {
             entityType: 'DELIVERY_CHALLAN',
             entityId: id,
-            action: AuditAction.SOFT_DELETE,
+            action: AuditAction.DELETE,
             userId: (req as any).user?.id,
             userPhone: (req as any).user?.phone,
             userRole: (req as any).user?.role,
