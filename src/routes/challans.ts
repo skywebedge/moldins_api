@@ -495,27 +495,70 @@ router.put(
 
       const challanId = existing.id;
 
+      const resolvedAddress =
+        b.address !== undefined
+          ? b.address || null
+          : b.deliveryLocation !== undefined || b.siteName !== undefined
+          ? [b.siteName, b.deliveryLocation].filter(Boolean).join(', ') || null
+          : undefined;
+      const resolvedSupervisor =
+        b.siteSupervisorName !== undefined
+          ? b.siteSupervisorName || null
+          : b.siteSupervisor !== undefined
+          ? b.siteSupervisor || null
+          : undefined;
+
       const updated = await prisma.deliveryChallan.update({
         where: { id: challanId },
         data: {
-          ...(b.dispatchDate ? { dispatchDate: new Date(b.dispatchDate) } : {}),
+          ...(b.date || b.dispatchDate ? { date: new Date(b.date || b.dispatchDate) } : {}),
           ...(b.partyId ? { partyId: b.partyId } : {}),
-          ...(b.deliveryLocation !== undefined ? { deliveryLocation: b.deliveryLocation || null } : {}),
-          ...(b.siteName !== undefined ? { siteName: b.siteName || null } : {}),
-          ...(b.siteSupervisor !== undefined ? { siteSupervisor: b.siteSupervisor || null } : {}),
-          ...(b.vehicleNo !== undefined ? { vehicleNo: b.vehicleNo || null } : {}),
-          ...(b.grossWeightKg !== undefined ? { grossWeightKg: Number(b.grossWeightKg) } : {}),
-          ...(b.tareWeightKg !== undefined ? { tareWeightKg: Number(b.tareWeightKg) } : {}),
-          ...(b.netWeightKg !== undefined ? { netWeightKg: Number(b.netWeightKg) } : {}),
+          ...(resolvedAddress !== undefined ? { address: resolvedAddress } : {}),
+          ...(b.mobileNo !== undefined ? { mobileNo: b.mobileNo || null } : {}),
+          ...(b.tractorOwnerName !== undefined ? { tractorOwnerName: b.tractorOwnerName || null } : {}),
+          ...(resolvedSupervisor !== undefined ? { siteSupervisorName: resolvedSupervisor } : {}),
+          ...(b.siteSupervisorMobile !== undefined ? { siteSupervisorMobile: b.siteSupervisorMobile || null } : {}),
           ...(b.paymentMode ? { paymentMode: b.paymentMode } : {}),
-          ...(b.rate !== undefined ? { rate: Number(b.rate) } : {}),
-          ...(b.totalAmount !== undefined ? { totalAmount: Number(b.totalAmount) } : {}),
-          ...(b.paymentReference !== undefined ? { paymentReference: b.paymentReference || null } : {}),
-          ...(b.notes !== undefined ? { notes: b.notes || null } : {}),
+          ...(b.truckRent !== undefined ? { truckRent: new Prisma.Decimal(Number(b.truckRent) || 0) } : {}),
+          ...(b.loadingCharges !== undefined ? { loadingCharges: new Prisma.Decimal(Number(b.loadingCharges) || 0) } : {}),
+          ...(b.transportCharges !== undefined ? { transportCharges: new Prisma.Decimal(Number(b.transportCharges) || 0) } : {}),
+          ...(b.unloadingCharges !== undefined ? { unloadingCharges: new Prisma.Decimal(Number(b.unloadingCharges) || 0) } : {}),
+          ...(b.itemsAmount !== undefined ? { itemsAmount: new Prisma.Decimal(Number(b.itemsAmount) || 0) } : {}),
+          ...(b.totalAmount !== undefined ? { totalAmount: new Prisma.Decimal(Number(b.totalAmount) || 0) } : {}),
           ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),
         },
-        include: { party: true, items: { include: { product: true } } },
+        include: { party: true, vehicles: true, items: { include: { product: true } } },
       });
+
+      // Update primary vehicle metadata if provided
+      if (b.vehicleNo !== undefined || b.grossWeightKg !== undefined || b.tareWeightKg !== undefined) {
+        const primaryVehicle = updated.vehicles?.[0];
+        const gross = Number(b.grossWeightKg ?? primaryVehicle?.grossWeight ?? 0);
+        const tare = Number(b.tareWeightKg ?? primaryVehicle?.emptyTrolley ?? 0);
+        const net = Number(b.netWeightKg ?? Math.max(0, gross - tare));
+        if (primaryVehicle) {
+          await prisma.challanVehicle.update({
+            where: { id: primaryVehicle.id },
+            data: {
+              ...(b.vehicleNo ? { vehicleNumber: String(b.vehicleNo) } : {}),
+              grossWeight: new Prisma.Decimal(gross),
+              emptyTrolley: new Prisma.Decimal(tare),
+              netWeight: new Prisma.Decimal(net),
+            },
+          });
+        } else if (b.vehicleNo) {
+          await prisma.challanVehicle.create({
+            data: {
+              challanId,
+              vehicleType: 'Tractor',
+              vehicleNumber: String(b.vehicleNo),
+              grossWeight: new Prisma.Decimal(gross),
+              emptyTrolley: new Prisma.Decimal(tare),
+              netWeight: new Prisma.Decimal(net),
+            },
+          });
+        }
+      }
 
       // Update primary challan item if provided
       if (b.items && Array.isArray(b.items) && b.items.length > 0) {

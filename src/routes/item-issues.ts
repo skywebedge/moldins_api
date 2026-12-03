@@ -146,13 +146,20 @@ router.put(
         return res.status(404).json({ success: false, error: 'इश्यू रिकॉर्ड नहीं मिला' });
       }
 
+      const resolvedRemarks =
+        b.remarks !== undefined
+          ? b.remarks || null
+          : b.purpose !== undefined
+          ? b.purpose || null
+          : undefined;
+
       const updated = await prisma.itemIssue.update({
         where: { id },
         data: {
+          ...(b.item !== undefined ? { item: b.item } : {}),
           ...(b.issuedTo !== undefined ? { issuedTo: b.issuedTo } : {}),
-          ...(b.purpose !== undefined ? { purpose: b.purpose || null } : {}),
-          ...(b.remarks !== undefined ? { remarks: b.remarks || null } : {}),
-          ...(b.quantity !== undefined ? { quantity: Number(b.quantity) } : {}),
+          ...(b.status !== undefined ? { status: b.status } : {}),
+          ...(resolvedRemarks !== undefined ? { remarks: resolvedRemarks } : {}),
         },
       });
 

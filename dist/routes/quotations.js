@@ -404,16 +404,21 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageS
             return res.status(404).json({ success: false, error: 'Quotation not found' });
         }
         const quotationId = existing.id;
+        const combinedTerms = b.terms !== undefined
+            ? b.terms || null
+            : b.paymentTerms !== undefined || b.deliveryTerms !== undefined || b.notes !== undefined
+                ? [b.paymentTerms, b.deliveryTerms, b.notes].filter(Boolean).join(' | ') || null
+                : undefined;
         const updated = await prisma_1.default.quotation.update({
             where: { id: quotationId },
             data: {
                 ...(b.status ? { status: b.status } : {}),
                 ...(b.partyId ? { partyId: b.partyId } : {}),
-                ...(b.validUntil ? { validUntil: new Date(b.validUntil) } : {}),
-                ...(b.paymentTerms !== undefined ? { paymentTerms: b.paymentTerms || null } : {}),
-                ...(b.deliveryTerms !== undefined ? { deliveryTerms: b.deliveryTerms || null } : {}),
-                ...(b.notes !== undefined ? { notes: b.notes || null } : {}),
-                ...(b.totalAmount !== undefined ? { totalAmount: Number(b.totalAmount) } : {}),
+                ...(b.date ? { date: new Date(b.date) } : {}),
+                ...(b.gstNo !== undefined ? { gstNo: b.gstNo || null } : {}),
+                ...(b.address !== undefined ? { address: b.address || null } : {}),
+                ...(combinedTerms !== undefined ? { terms: combinedTerms } : {}),
+                ...(b.totalAmount !== undefined ? { totalAmount: new client_1.Prisma.Decimal(Number(b.totalAmount) || 0) } : {}),
             },
             include: { party: true, items: { include: { product: true } } },
         });

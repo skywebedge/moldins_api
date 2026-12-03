@@ -290,6 +290,7 @@ app.use('/api/breakage-electricity', breakage_electricity_1.default);
 app.use('/api/quotations', quotations_1.default);
 app.use('/api/orders', orders_1.default);
 app.use('/api/challans', challans_1.default);
+app.use('/api/challan', challans_1.default);
 app.use('/api/attendance', attendance_1.default);
 app.use('/api/rentals', rentals_1.default);
 app.use('/api/maintenance', maintenance_1.default);

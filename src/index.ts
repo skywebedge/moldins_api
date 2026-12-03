@@ -279,6 +279,7 @@ app.use('/api/breakage-electricity', breakageElectricityRouter);
 app.use('/api/quotations', quotationsRouter);
 app.use('/api/orders', ordersRouter);
 app.use('/api/challans', challansRouter);
+app.use('/api/challan', challansRouter);
 app.use('/api/attendance', attendanceRouter);
 app.use('/api/rentals', rentalsRouter);
 app.use('/api/maintenance', maintenanceRouter);

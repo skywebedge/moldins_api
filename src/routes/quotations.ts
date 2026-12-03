@@ -471,16 +471,23 @@ router.put(
 
       const quotationId = existing.id;
 
+      const combinedTerms =
+        b.terms !== undefined
+          ? b.terms || null
+          : b.paymentTerms !== undefined || b.deliveryTerms !== undefined || b.notes !== undefined
+          ? [b.paymentTerms, b.deliveryTerms, b.notes].filter(Boolean).join(' | ') || null
+          : undefined;
+
       const updated = await prisma.quotation.update({
         where: { id: quotationId },
         data: {
           ...(b.status ? { status: b.status } : {}),
           ...(b.partyId ? { partyId: b.partyId } : {}),
-          ...(b.validUntil ? { validUntil: new Date(b.validUntil) } : {}),
-          ...(b.paymentTerms !== undefined ? { paymentTerms: b.paymentTerms || null } : {}),
-          ...(b.deliveryTerms !== undefined ? { deliveryTerms: b.deliveryTerms || null } : {}),
-          ...(b.notes !== undefined ? { notes: b.notes || null } : {}),
-          ...(b.totalAmount !== undefined ? { totalAmount: Number(b.totalAmount) } : {}),
+          ...(b.date ? { date: new Date(b.date) } : {}),
+          ...(b.gstNo !== undefined ? { gstNo: b.gstNo || null } : {}),
+          ...(b.address !== undefined ? { address: b.address || null } : {}),
+          ...(combinedTerms !== undefined ? { terms: combinedTerms } : {}),
+          ...(b.totalAmount !== undefined ? { totalAmount: new Prisma.Decimal(Number(b.totalAmount) || 0) } : {}),
         },
         include: { party: true, items: { include: { product: true } } },
       });
