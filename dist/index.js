@@ -42,7 +42,6 @@ const express_1 = __importDefault(require("express"));
 const cors_1 = __importDefault(require("cors"));
 const helmet_1 = __importDefault(require("helmet"));
 const cookie_parser_1 = __importDefault(require("cookie-parser"));
-const zlib_1 = __importDefault(require("zlib"));
 const prisma_1 = __importDefault(require("./prisma"));
 const db_1 = __importDefault(require("./db"));
 const ensureSchema_1 = require("./utils/ensureSchema");
@@ -140,40 +139,8 @@ app.use((req, res, next) => {
     });
     next();
 });
-// Built-in Gzip Compression middleware for JSON and text payloads > 1KB
-app.use((req, res, next) => {
-    const acceptEncoding = req.headers['accept-encoding'] || '';
-    if (!acceptEncoding.includes('gzip'))
-        return next();
-    const originalSend = res.send.bind(res);
-    res.send = (body) => {
-        if (res.headersSent || !body)
-            return originalSend(body);
-        const contentType = String(res.getHeader('Content-Type') || '');
-        const shouldCompress = typeof body === 'string' ||
-            Buffer.isBuffer(body) ||
-            contentType.includes('application/json');
-        if (shouldCompress) {
-            const buffer = Buffer.isBuffer(body)
-                ? body
-                : Buffer.from(typeof body === 'object' ? JSON.stringify(body) : String(body));
-            if (buffer.length >= 1024) {
-                try {
-                    const gzipped = zlib_1.default.gzipSync(buffer);
-                    res.setHeader('Content-Encoding', 'gzip');
-                    res.setHeader('Vary', 'Accept-Encoding');
-                    res.removeHeader('Content-Length');
-                    return originalSend(gzipped);
-                }
-                catch {
-                    return originalSend(body);
-                }
-            }
-        }
-        return originalSend(body);
-    };
-    next();
-});
+// Note: HTTP compression is handled cleanly by the edge reverse proxy (Hostinger/Nginx/LiteSpeed).
+// Avoid mutating res.send manually so proxied JSON payloads are never double-encoded or truncated.
 // Disable HTTP caching on all API responses so clients always see fresh real-time ERP data
 app.use((_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');

@@ -6,7 +6,6 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import path from 'path';
-import zlib from 'zlib';
 import prisma from './prisma';
 import pool from './db';
 import { ensureSchema } from './utils/ensureSchema';
@@ -120,41 +119,8 @@ app.use((req, res, next) => {
   next();
 });
 
-// Built-in Gzip Compression middleware for JSON and text payloads > 1KB
-app.use((req, res, next) => {
-  const acceptEncoding = (req.headers['accept-encoding'] as string) || '';
-  if (!acceptEncoding.includes('gzip')) return next();
-
-  const originalSend = res.send.bind(res);
-  res.send = (body: any): Response => {
-    if (res.headersSent || !body) return originalSend(body);
-    const contentType = String(res.getHeader('Content-Type') || '');
-    const shouldCompress =
-      typeof body === 'string' ||
-      Buffer.isBuffer(body) ||
-      contentType.includes('application/json');
-
-    if (shouldCompress) {
-      const buffer = Buffer.isBuffer(body)
-        ? body
-        : Buffer.from(typeof body === 'object' ? JSON.stringify(body) : String(body));
-
-      if (buffer.length >= 1024) {
-        try {
-          const gzipped = zlib.gzipSync(buffer);
-          res.setHeader('Content-Encoding', 'gzip');
-          res.setHeader('Vary', 'Accept-Encoding');
-          res.removeHeader('Content-Length');
-          return originalSend(gzipped);
-        } catch {
-          return originalSend(body);
-        }
-      }
-    }
-    return originalSend(body);
-  };
-  next();
-});
+// Note: HTTP compression is handled cleanly by the edge reverse proxy (Hostinger/Nginx/LiteSpeed).
+// Avoid mutating res.send manually so proxied JSON payloads are never double-encoded or truncated.
 
 // Disable HTTP caching on all API responses so clients always see fresh real-time ERP data
 app.use((_req, res, next) => {
