@@ -446,7 +446,7 @@ router.put('/:id', requireAuth, requirePermission('canManageStock'), async (req:
     return res.json({
       success: true,
       data: updated,
-      message: 'एंट्री सफलतापूर्वक अपडेट की गई',
+      message: 'Material entry updated successfully.',
     });
   } catch (error: any) {
     console.error('Error updating material entry:', error);

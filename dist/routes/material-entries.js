@@ -373,7 +373,7 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageS
         return res.json({
             success: true,
             data: updated,
-            message: 'एंट्री सफलतापूर्वक अपडेट की गई',
+            message: 'Material entry updated successfully.',
         });
     }
     catch (error) {
