@@ -8,38 +8,45 @@ import { isForeignKeyError } from '../utils/deleteHelper';
 
 const router = express.Router();
 
+function normalizePartyType(val: unknown): PartyType | undefined {
+  if (typeof val !== 'string') return undefined;
+  const upper = val.trim().toUpperCase();
+  if (upper === 'CUSTOMER' || upper === 'CLIENT') return PartyType.CLIENT;
+  if (upper === 'SUPPLIER') return PartyType.SUPPLIER;
+  if (upper === 'SUB_CONTRACTOR' || upper === 'CONTRACTOR') return PartyType.SUB_CONTRACTOR;
+  if (upper === 'OTHER') return PartyType.OTHER;
+  return undefined;
+}
+
+function toDecimalOrZero(val: unknown): Prisma.Decimal {
+  if (val === undefined || val === null || val === '') return new Prisma.Decimal(0);
+  const num = Number(val);
+  return Number.isFinite(num) ? new Prisma.Decimal(num) : new Prisma.Decimal(0);
+}
+
 const partySchema = z.object({
-  name: z.string().min(2, 'Party name must be at least 2 characters.'),
+  name: z.string().trim().min(2, 'Party name must be at least 2 characters.'),
   nameHindi: z.string().optional().nullable(),
-  type: z.nativeEnum(PartyType).default(PartyType.CLIENT),
+  type: z.preprocess(
+    (val) => (val === undefined || val === null || val === '' ? PartyType.CLIENT : normalizePartyType(val) ?? val),
+    z.nativeEnum(PartyType).default(PartyType.CLIENT)
+  ),
   phone: z.string().optional().nullable(),
   email: z.string().optional().nullable(),
   address: z.string().optional().nullable(),
   gstin: z.string().optional().nullable(),
   pan: z.string().optional().nullable(),
-  openingBalance: z.union([z.number(), z.string()]).default(0),
-  creditLimit: z.union([z.number(), z.string()]).default(0),
+  openingBalance: z.union([z.number(), z.string()]).optional().nullable().default(0),
+  creditLimit: z.union([z.number(), z.string()]).optional().nullable().default(0),
 });
 
 // GET /api/parties - List paginated parties
 router.get('/', requireAuth, async (req: Request, res: Response) => {
   try {
     const { type } = req.query;
-    const { page, limit, skip, search } = parsePagination(req.query);
+    const { page, limit, skip, search } = parsePagination(req.query, 20, 500);
 
-    let targetType: PartyType | undefined = undefined;
-    if (type) {
-      const upper = String(type).toUpperCase();
-      if (upper === 'CUSTOMER' || upper === 'CLIENT') {
-        targetType = PartyType.CLIENT;
-      } else if (upper === 'SUPPLIER') {
-        targetType = PartyType.SUPPLIER;
-      } else if (upper === 'SUB_CONTRACTOR' || upper === 'CONTRACTOR') {
-        targetType = PartyType.SUB_CONTRACTOR;
-      } else if (upper === 'OTHER') {
-        targetType = PartyType.OTHER;
-      }
-    }
+    const targetType = normalizePartyType(type);
 
     const where: Prisma.PartyWhereInput = {
       deletedAt: null,
@@ -128,6 +135,9 @@ router.post('/', requireAuth, async (req: Request, res: Response) => {
       creditLimit,
     } = parsed.data;
 
+    const openingDec = toDecimalOrZero(openingBalance);
+    const creditDec = toDecimalOrZero(creditLimit);
+
     const party = await prisma.party.create({
       data: {
         name,
@@ -138,26 +148,30 @@ router.post('/', requireAuth, async (req: Request, res: Response) => {
         address: address || null,
         gstin: gstin || null,
         pan: pan || null,
-        openingBalance: new Prisma.Decimal(openingBalance || 0),
-        currentBalance: new Prisma.Decimal(openingBalance || 0),
-        creditLimit: new Prisma.Decimal(creditLimit || 0),
+        openingBalance: openingDec,
+        currentBalance: openingDec,
+        creditLimit: creditDec,
         createdBy: req.user?.id,
       },
     });
 
-    // Audit Log
-    await prisma.auditLog.create({
-      data: {
-        entityType: 'PARTY',
-        entityId: party.id,
-        action: AuditAction.CREATE,
-        userId: req.user?.id,
-        userPhone: req.user?.phone,
-        userRole: req.user?.role,
-        newValues: party as any,
-        reason: `नई पार्टी दर्ज की गई: ${party.name} (${party.type})`,
-      },
-    });
+    // Non-blocking audit log so audit issues never block party creation
+    try {
+      await prisma.auditLog.create({
+        data: {
+          entityType: 'PARTY',
+          entityId: party.id,
+          action: AuditAction.CREATE,
+          userId: req.user?.id || null,
+          userPhone: req.user?.phone || null,
+          userRole: req.user?.role || null,
+          newValues: JSON.parse(JSON.stringify(party)),
+          reason: `नई पार्टी दर्ज की गई: ${party.name} (${party.type})`,
+        },
+      });
+    } catch (auditErr) {
+      console.error('Non-critical auditLog error creating party:', auditErr);
+    }
 
     return res.status(201).json({
       success: true,
@@ -213,25 +227,29 @@ router.put('/:id', requireAuth, async (req: Request, res: Response) => {
         ...(address !== undefined ? { address: address || null } : {}),
         ...(gstin !== undefined ? { gstin: gstin || null } : {}),
         ...(pan !== undefined ? { pan: pan || null } : {}),
-        ...(openingBalance !== undefined ? { openingBalance: new Prisma.Decimal(openingBalance) } : {}),
-        ...(creditLimit !== undefined ? { creditLimit: new Prisma.Decimal(creditLimit) } : {}),
+        ...(openingBalance !== undefined ? { openingBalance: toDecimalOrZero(openingBalance) } : {}),
+        ...(creditLimit !== undefined ? { creditLimit: toDecimalOrZero(creditLimit) } : {}),
       },
     });
 
-    // Audit Log
-    await prisma.auditLog.create({
-      data: {
-        entityType: 'PARTY',
-        entityId: updated.id,
-        action: AuditAction.UPDATE,
-        userId: req.user?.id,
-        userPhone: req.user?.phone,
-        userRole: req.user?.role,
-        previousValues: existing as any,
-        newValues: updated as any,
-        reason: `पार्टी अपडेट की गई: ${updated.name}`,
-      },
-    });
+    // Non-blocking audit log
+    try {
+      await prisma.auditLog.create({
+        data: {
+          entityType: 'PARTY',
+          entityId: updated.id,
+          action: AuditAction.UPDATE,
+          userId: req.user?.id || null,
+          userPhone: req.user?.phone || null,
+          userRole: req.user?.role || null,
+          previousValues: JSON.parse(JSON.stringify(existing)),
+          newValues: JSON.parse(JSON.stringify(updated)),
+          reason: `पार्टी अपडेट की गई: ${updated.name}`,
+        },
+      });
+    } catch (auditErr) {
+      console.error('Non-critical auditLog error updating party:', auditErr);
+    }
 
     return res.json({
       success: true,
@@ -269,19 +287,23 @@ router.delete('/:id', requireAuth, async (req: Request, res: Response) => {
       });
     }
 
-    // Audit Log
-    await prisma.auditLog.create({
-      data: {
-        entityType: 'PARTY',
-        entityId: existing.id,
-        action,
-        userId: req.user?.id,
-        userPhone: req.user?.phone,
-        userRole: req.user?.role,
-        previousValues: existing as any,
-        reason: `पार्टी हटाई गई: ${existing.name}`,
-      },
-    });
+    // Non-blocking audit log
+    try {
+      await prisma.auditLog.create({
+        data: {
+          entityType: 'PARTY',
+          entityId: existing.id,
+          action,
+          userId: req.user?.id || null,
+          userPhone: req.user?.phone || null,
+          userRole: req.user?.role || null,
+          previousValues: JSON.parse(JSON.stringify(existing)),
+          reason: `पार्टी हटाई गई: ${existing.name}`,
+        },
+      });
+    } catch (auditErr) {
+      console.error('Non-critical auditLog error deleting party:', auditErr);
+    }
 
     return res.json({
       success: true,
