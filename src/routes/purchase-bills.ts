@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
+import { Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
@@ -197,7 +198,7 @@ router.put(
           ...(billNumber !== undefined ? { billNumber: billNumber || null } : {}),
           ...(billDate !== undefined ? { billDate: new Date(billDate) } : {}),
           ...(totalAmount !== undefined ? { totalAmount: Number(totalAmount) || 0 } : {}),
-          ...(items !== undefined ? { items: items ? items : null } : {}),
+          ...(items !== undefined ? { items: items ? items : Prisma.DbNull } : {}),
           ...(paymentMode !== undefined ? { paymentMode: paymentMode || 'BANK' } : {}),
           ...(photoUrl !== undefined ? { photoUrl: photoUrl || null } : {}),
           ...(remarks !== undefined ? { remarks: remarks || null } : {}),

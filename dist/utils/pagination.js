@@ -2,7 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.parsePagination = parsePagination;
 exports.buildPaginationMeta = buildPaginationMeta;
-function parsePagination(query, defaultLimit = 20, maxLimit = 200) {
+function parsePagination(query, defaultLimit = 20, maxLimit = 500) {
     const rawPage = Number(query.page);
     const rawLimit = Number(query.limit);
     const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;

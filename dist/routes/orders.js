@@ -11,6 +11,7 @@ const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const productGradeSync_1 = require("../utils/productGradeSync");
 const deleteHelper_1 = require("../utils/deleteHelper");
+const auditHelper_1 = require("../utils/auditHelper");
 const router = express_1.default.Router();
 const orderItemSchema = zod_1.z.object({
     productId: zod_1.z.string().min(1, 'उत्पाद चुनना आवश्यक है (Product is required)'),
@@ -357,19 +358,32 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
                 error: 'ऑर्डर नहीं मिला (Order not found)',
             });
         }
-        await prisma_1.default.order.delete({
-            where: { id },
-        });
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'ORDER',
-                entityId: id,
-                action: client_1.AuditAction.DELETE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                previousValues: existing,
-            },
+        let action = client_1.AuditAction.DELETE;
+        try {
+            await prisma_1.default.order.delete({
+                where: { id },
+            });
+        }
+        catch (err) {
+            if (!(0, deleteHelper_1.isForeignKeyError)(err))
+                throw err;
+            action = client_1.AuditAction.SOFT_DELETE;
+            await prisma_1.default.order.update({
+                where: { id },
+                data: {
+                    deletedAt: new Date(),
+                    orderNo: (0, deleteHelper_1.archiveUniqueValue)(existing.orderNo, id),
+                },
+            });
+        }
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'ORDER',
+            entityId: id,
+            action,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            previousValues: existing,
         });
         return res.json({
             success: true,

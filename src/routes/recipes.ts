@@ -7,6 +7,8 @@ import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { getLatestProductionGradeMap } from '../utils/productGradeSync';
 import { invalidateFactoryDashboardCache } from './factory-dashboard';
 import { invalidateCapacityKpisCache } from './production-capacity';
+import { isForeignKeyError } from '../utils/deleteHelper';
+import { logAuditNonBlocking } from '../utils/auditHelper';
 
 const router = express.Router();
 
@@ -218,18 +220,15 @@ router.post(
         });
       });
 
-      // Audit Log
-      await prisma.auditLog.create({
-        data: {
-          entityType: 'RECIPE',
-          entityId: recipe!.id,
-          action: AuditAction.CREATE,
-          userId: req.user?.id,
-          userPhone: req.user?.phone,
-          userRole: req.user?.role,
-          newValues: recipe as any,
-          reason: `Nayi recipe banayi (Owner Locked): ${recipe!.name}`,
-        },
+      await logAuditNonBlocking({
+        entityType: 'RECIPE',
+        entityId: recipe!.id,
+        action: AuditAction.CREATE,
+        userId: req.user?.id,
+        userPhone: req.user?.phone,
+        userRole: req.user?.role,
+        newValues: recipe,
+        reason: `Nayi recipe banayi (Owner Locked): ${recipe!.name}`,
       });
 
       invalidateFactoryDashboardCache();
@@ -316,19 +315,16 @@ router.put(
         });
       });
 
-      // Audit Log
-      await prisma.auditLog.create({
-        data: {
-          entityType: 'RECIPE',
-          entityId: updated!.id,
-          action: AuditAction.UPDATE,
-          userId: req.user?.id,
-          userPhone: req.user?.phone,
-          userRole: req.user?.role,
-          previousValues: existing as any,
-          newValues: updated as any,
-          reason: `Recipe update ki gayi (Owner Locked): ${updated!.name}`,
-        },
+      await logAuditNonBlocking({
+        entityType: 'RECIPE',
+        entityId: updated!.id,
+        action: AuditAction.UPDATE,
+        userId: req.user?.id,
+        userPhone: req.user?.phone,
+        userRole: req.user?.role,
+        previousValues: existing,
+        newValues: updated,
+        reason: `Recipe update ki gayi (Owner Locked): ${updated!.name}`,
       });
 
       invalidateFactoryDashboardCache();
@@ -361,22 +357,29 @@ router.delete(
         return res.status(404).json({ success: false, message: 'Recipe nahi mili' });
       }
 
-      await prisma.recipe.delete({
-        where: { id: req.params.id },
-      });
+      let action: AuditAction = AuditAction.DELETE;
+      try {
+        await prisma.recipe.delete({
+          where: { id: req.params.id },
+        });
+      } catch (err) {
+        if (!isForeignKeyError(err)) throw err;
+        action = AuditAction.SOFT_DELETE;
+        await prisma.recipe.update({
+          where: { id: req.params.id },
+          data: { deletedAt: new Date() },
+        });
+      }
 
-      // Audit Log
-      await prisma.auditLog.create({
-        data: {
-          entityType: 'RECIPE',
-          entityId: existing.id,
-          action: AuditAction.DELETE,
-          userId: req.user?.id,
-          userPhone: req.user?.phone,
-          userRole: req.user?.role,
-          previousValues: existing as any,
-          reason: `Recipe hatayi gayi (Owner Locked): ${existing.name}`,
-        },
+      await logAuditNonBlocking({
+        entityType: 'RECIPE',
+        entityId: existing.id,
+        action,
+        userId: req.user?.id,
+        userPhone: req.user?.phone,
+        userRole: req.user?.role,
+        previousValues: existing,
+        reason: `Recipe hatayi gayi (Owner Locked): ${existing.name}`,
       });
 
       invalidateFactoryDashboardCache();

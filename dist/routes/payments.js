@@ -132,6 +132,9 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
             return res.status(400).json({ success: false, message: parsed.error.issues[0]?.message || 'Invalid input' });
         }
         const d = parsed.data;
+        if (!Number.isFinite(d.amount) || d.amount <= 0) {
+            return res.status(400).json({ success: false, message: 'Amount must be greater than zero' });
+        }
         const updated = await prisma_1.default.paymentTransaction.update({
             where: { id: existing.id },
             data: {

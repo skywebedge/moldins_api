@@ -10,6 +10,7 @@ const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const deleteHelper_1 = require("../utils/deleteHelper");
+const auditHelper_1 = require("../utils/auditHelper");
 const router = express_1.default.Router();
 const rawMaterialSchema = zod_1.z.object({
     name: zod_1.z.string().min(2, 'Material ka naam kam se kam 2 akshar ka hona chahiye'),
@@ -339,18 +340,15 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
                 category: true,
             },
         });
-        // Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'RAW_MATERIAL',
-                entityId: material.id,
-                action: client_1.AuditAction.CREATE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                newValues: material,
-                reason: `Naya raw material joda: ${material.name}`,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'RAW_MATERIAL',
+            entityId: material.id,
+            action: client_1.AuditAction.CREATE,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            newValues: material,
+            reason: `Naya raw material joda: ${material.name}`,
         });
         return res.status(201).json({
             success: true,
@@ -400,19 +398,16 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRol
                 category: true,
             },
         });
-        // Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'RAW_MATERIAL',
-                entityId: updated.id,
-                action: client_1.AuditAction.UPDATE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                previousValues: existing,
-                newValues: updated,
-                reason: `Raw material badla gaya: ${updated.name}`,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'RAW_MATERIAL',
+            entityId: updated.id,
+            action: client_1.AuditAction.UPDATE,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            previousValues: existing,
+            newValues: updated,
+            reason: `Raw material badla gaya: ${updated.name}`,
         });
         return res.json({
             success: true,
@@ -449,18 +444,15 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.User
                 data: { deletedAt: new Date() },
             });
         }
-        // Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'RAW_MATERIAL',
-                entityId: existing.id,
-                action,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                previousValues: existing,
-                reason: `Raw material hataya gaya: ${existing.name}`,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'RAW_MATERIAL',
+            entityId: existing.id,
+            action,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            previousValues: existing,
+            reason: `Raw material hataya gaya: ${existing.name}`,
         });
         return res.json({
             success: true,

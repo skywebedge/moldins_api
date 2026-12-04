@@ -8,6 +8,7 @@ import { getLatestProductionGradeMap } from '../utils/productGradeSync';
 import { invalidateFactoryDashboardCache } from './factory-dashboard';
 import { invalidateCapacityKpisCache } from './production-capacity';
 import { archiveUniqueValue, isForeignKeyError } from '../utils/deleteHelper';
+import { logAuditNonBlocking } from '../utils/auditHelper';
 
 const router = express.Router();
 
@@ -217,18 +218,15 @@ router.post(
         },
       });
 
-      // Audit Log
-      await prisma.auditLog.create({
-        data: {
-          entityType: 'PRODUCT',
-          entityId: product.id,
-          action: AuditAction.CREATE,
-          userId: req.user?.id,
-          userPhone: req.user?.phone,
-          userRole: req.user?.role,
-          newValues: product as any,
-          reason: `Naya product joda gaya: ${product.name}`,
-        },
+      await logAuditNonBlocking({
+        entityType: 'PRODUCT',
+        entityId: product.id,
+        action: AuditAction.CREATE,
+        userId: req.user?.id,
+        userPhone: req.user?.phone,
+        userRole: req.user?.role,
+        newValues: product,
+        reason: `Naya product joda gaya: ${product.name}`,
       });
 
       invalidateFactoryDashboardCache();
@@ -338,19 +336,16 @@ router.put(
         },
       });
 
-      // Audit Log
-      await prisma.auditLog.create({
-        data: {
-          entityType: 'PRODUCT',
-          entityId: updated.id,
-          action: AuditAction.UPDATE,
-          userId: req.user?.id,
-          userPhone: req.user?.phone,
-          userRole: req.user?.role,
-          previousValues: existing as any,
-          newValues: updated as any,
-          reason: `Product badla gaya: ${updated.name}`,
-        },
+      await logAuditNonBlocking({
+        entityType: 'PRODUCT',
+        entityId: updated.id,
+        action: AuditAction.UPDATE,
+        userId: req.user?.id,
+        userPhone: req.user?.phone,
+        userRole: req.user?.role,
+        previousValues: existing,
+        newValues: updated,
+        reason: `Product badla gaya: ${updated.name}`,
       });
 
       invalidateFactoryDashboardCache();
@@ -446,18 +441,15 @@ router.delete(
         });
       }
 
-      // Audit Log
-      await prisma.auditLog.create({
-        data: {
-          entityType: 'PRODUCT',
-          entityId: existing.id,
-          action,
-          userId: req.user?.id,
-          userPhone: req.user?.phone,
-          userRole: req.user?.role,
-          previousValues: existing as any,
-          reason: `Product hataya gaya: ${existing.name}`,
-        },
+      await logAuditNonBlocking({
+        entityType: 'PRODUCT',
+        entityId: existing.id,
+        action,
+        userId: req.user?.id,
+        userPhone: req.user?.phone,
+        userRole: req.user?.role,
+        previousValues: existing,
+        reason: `Product hataya gaya: ${existing.name}`,
       });
 
       invalidateFactoryDashboardCache();

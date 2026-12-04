@@ -10,7 +10,7 @@ export interface PaginationParams {
 export function parsePagination(
   query: ParsedQs,
   defaultLimit = 20,
-  maxLimit = 200
+  maxLimit = 500
 ): PaginationParams {
   const rawPage = Number(query.page);
   const rawLimit = Number(query.limit);

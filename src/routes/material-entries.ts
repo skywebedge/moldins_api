@@ -10,6 +10,7 @@ import {
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { logAuditNonBlocking } from '../utils/auditHelper';
 
 const router = express.Router();
 
@@ -273,18 +274,15 @@ router.post('/', requireAuth, requirePermission('canManageStock'), async (req: R
       return { entry, updatedBalance };
     });
 
-    // 3. Audit Log
-    await prisma.auditLog.create({
-      data: {
-        entityType: 'MATERIAL_ENTRY',
-        entityId: result.entry.id,
-        action: AuditAction.CREATE,
-        userId: req.user?.id,
-        userPhone: req.user?.phone,
-        userRole: req.user?.role,
-        newValues: result.entry as any,
-        reason: `${entryType === MaterialEntryType.INWARD ? 'माल आवक' : 'माल खपत'} दर्ज की गई: ${rawMaterial.name} (${qtyNum} ${rawMaterial.unit})`,
-      },
+    await logAuditNonBlocking({
+      entityType: 'MATERIAL_ENTRY',
+      entityId: result.entry.id,
+      action: AuditAction.CREATE,
+      userId: req.user?.id,
+      userPhone: req.user?.phone,
+      userRole: req.user?.role,
+      newValues: result.entry,
+      reason: `${entryType === MaterialEntryType.INWARD ? 'माल आवक' : 'माल खपत'} दर्ज की गई: ${rawMaterial.name} (${qtyNum} ${rawMaterial.unit})`,
     });
 
     return res.status(201).json({
@@ -330,18 +328,15 @@ router.delete('/:id', requireAuth, requirePermission('canManageStock'), async (r
       await syncRawMaterialStock(tx, existing.rawMaterialId);
     });
 
-    // Audit Log
-    await prisma.auditLog.create({
-      data: {
-        entityType: 'MATERIAL_ENTRY',
-        entityId: existing.id,
-        action: AuditAction.DELETE,
-        userId: req.user?.id,
-        userPhone: req.user?.phone,
-        userRole: req.user?.role,
-        previousValues: existing as any,
-        reason: `माल एंट्री हटाई गई: ${existing.rawMaterial?.name} (${existing.quantity})`,
-      },
+    await logAuditNonBlocking({
+      entityType: 'MATERIAL_ENTRY',
+      entityId: existing.id,
+      action: AuditAction.DELETE,
+      userId: req.user?.id,
+      userPhone: req.user?.phone,
+      userRole: req.user?.role,
+      previousValues: existing,
+      reason: `माल एंट्री हटाई गई: ${existing.rawMaterial?.name} (${existing.quantity})`,
     });
 
     return res.json({

@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const zod_1 = require("zod");
+const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
@@ -146,7 +147,7 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 ...(billNumber !== undefined ? { billNumber: billNumber || null } : {}),
                 ...(billDate !== undefined ? { billDate: new Date(billDate) } : {}),
                 ...(totalAmount !== undefined ? { totalAmount: Number(totalAmount) || 0 } : {}),
-                ...(items !== undefined ? { items: items ? items : null } : {}),
+                ...(items !== undefined ? { items: items ? items : client_1.Prisma.DbNull } : {}),
                 ...(paymentMode !== undefined ? { paymentMode: paymentMode || 'BANK' } : {}),
                 ...(photoUrl !== undefined ? { photoUrl: photoUrl || null } : {}),
                 ...(remarks !== undefined ? { remarks: remarks || null } : {}),

@@ -5,7 +5,8 @@ import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { getLatestProductionGradeMap, applyGradeMapToLineItems } from '../utils/productGradeSync';
-import { archiveUniqueValue, isUniqueConstraintError } from '../utils/deleteHelper';
+import { archiveUniqueValue, isForeignKeyError, isUniqueConstraintError } from '../utils/deleteHelper';
+import { logAuditNonBlocking } from '../utils/auditHelper';
 
 const router = express.Router();
 
@@ -410,20 +411,31 @@ router.delete(
         });
       }
 
-      await prisma.order.delete({
-        where: { id },
-      });
+      let action: AuditAction = AuditAction.DELETE;
+      try {
+        await prisma.order.delete({
+          where: { id },
+        });
+      } catch (err) {
+        if (!isForeignKeyError(err)) throw err;
+        action = AuditAction.SOFT_DELETE;
+        await prisma.order.update({
+          where: { id },
+          data: {
+            deletedAt: new Date(),
+            orderNo: archiveUniqueValue(existing.orderNo, id),
+          },
+        });
+      }
 
-      await prisma.auditLog.create({
-        data: {
-          entityType: 'ORDER',
-          entityId: id,
-          action: AuditAction.DELETE,
-          userId: (req as any).user?.id,
-          userPhone: (req as any).user?.phone,
-          userRole: (req as any).user?.role,
-          previousValues: existing as any,
-        },
+      await logAuditNonBlocking({
+        entityType: 'ORDER',
+        entityId: id,
+        action,
+        userId: (req as any).user?.id,
+        userPhone: (req as any).user?.phone,
+        userRole: (req as any).user?.role,
+        previousValues: existing,
       });
 
       return res.json({

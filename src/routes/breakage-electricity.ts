@@ -10,6 +10,7 @@ import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { syncProductStock } from './daily-production';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { logAuditNonBlocking } from '../utils/auditHelper';
 
 const router = express.Router();
 
@@ -442,20 +443,18 @@ router.post(
         },
       });
 
-      await prisma.auditLog.create({
-        data: {
-          entityType: 'ELECTRICITY_READING',
-          entityId: reading.id,
-          action: AuditAction.CREATE,
-          userId: (req as any).user?.id,
-          userPhone: (req as any).user?.phone,
-          userRole: (req as any).user?.role,
-          newValues: {
-            previousMeter: Number(prev),
-            todayMeter: Number(today),
-            unitsConsumed: Number(unitsConsumed),
-            billExpense: Number(billExpense),
-          },
+      await logAuditNonBlocking({
+        entityType: 'ELECTRICITY_READING',
+        entityId: reading.id,
+        action: AuditAction.CREATE,
+        userId: (req as any).user?.id,
+        userPhone: (req as any).user?.phone,
+        userRole: (req as any).user?.role,
+        newValues: {
+          previousMeter: Number(prev),
+          todayMeter: Number(today),
+          unitsConsumed: Number(unitsConsumed),
+          billExpense: Number(billExpense),
         },
       });
 
@@ -564,16 +563,14 @@ router.delete(
         where: { id },
       });
 
-      await prisma.auditLog.create({
-        data: {
-          entityType: 'ELECTRICITY_READING',
-          entityId: id,
-          action: AuditAction.DELETE,
-          userId: (req as any).user?.id,
-          userPhone: (req as any).user?.phone,
-          userRole: (req as any).user?.role,
-          previousValues: existing as any,
-        },
+      await logAuditNonBlocking({
+        entityType: 'ELECTRICITY_READING',
+        entityId: id,
+        action: AuditAction.DELETE,
+        userId: (req as any).user?.id,
+        userPhone: (req as any).user?.phone,
+        userRole: (req as any).user?.role,
+        previousValues: existing,
       });
 
       return res.json({

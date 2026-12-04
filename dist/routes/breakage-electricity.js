@@ -10,6 +10,7 @@ const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const daily_production_1 = require("./daily-production");
 const pagination_1 = require("../utils/pagination");
+const auditHelper_1 = require("../utils/auditHelper");
 const router = express_1.default.Router();
 const mouldBreakageSchema = zod_1.z.object({
     breakageDate: zod_1.z.string().optional(),
@@ -370,20 +371,18 @@ router.post('/electricity', auth_1.requireAuth, (0, auth_1.requirePermission)('c
                 createdBy: req.user?.name || 'Factory Manager',
             },
         });
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'ELECTRICITY_READING',
-                entityId: reading.id,
-                action: client_1.AuditAction.CREATE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                newValues: {
-                    previousMeter: Number(prev),
-                    todayMeter: Number(today),
-                    unitsConsumed: Number(unitsConsumed),
-                    billExpense: Number(billExpense),
-                },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'ELECTRICITY_READING',
+            entityId: reading.id,
+            action: client_1.AuditAction.CREATE,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            newValues: {
+                previousMeter: Number(prev),
+                todayMeter: Number(today),
+                unitsConsumed: Number(unitsConsumed),
+                billExpense: Number(billExpense),
             },
         });
         return res.status(201).json({
@@ -473,16 +472,14 @@ router.delete('/electricity/:id', auth_1.requireAuth, (0, auth_1.requirePermissi
         await prisma_1.default.electricityReading.delete({
             where: { id },
         });
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'ELECTRICITY_READING',
-                entityId: id,
-                action: client_1.AuditAction.DELETE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                previousValues: existing,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'ELECTRICITY_READING',
+            entityId: id,
+            action: client_1.AuditAction.DELETE,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            previousValues: existing,
         });
         return res.json({
             success: true,

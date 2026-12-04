@@ -12,6 +12,8 @@ const pagination_1 = require("../utils/pagination");
 const productGradeSync_1 = require("../utils/productGradeSync");
 const factory_dashboard_1 = require("./factory-dashboard");
 const production_capacity_1 = require("./production-capacity");
+const deleteHelper_1 = require("../utils/deleteHelper");
+const auditHelper_1 = require("../utils/auditHelper");
 const router = express_1.default.Router();
 const recipeItemSchema = zod_1.z.object({
     rawMaterialId: zod_1.z.string().min(1, 'Raw material chunna zaroori hai'),
@@ -204,18 +206,15 @@ async (req, res) => {
                 },
             });
         });
-        // Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'RECIPE',
-                entityId: recipe.id,
-                action: client_1.AuditAction.CREATE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                newValues: recipe,
-                reason: `Nayi recipe banayi (Owner Locked): ${recipe.name}`,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'RECIPE',
+            entityId: recipe.id,
+            action: client_1.AuditAction.CREATE,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            newValues: recipe,
+            reason: `Nayi recipe banayi (Owner Locked): ${recipe.name}`,
         });
         (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
         (0, production_capacity_1.invalidateCapacityKpisCache)();
@@ -288,19 +287,16 @@ async (req, res) => {
                 },
             });
         });
-        // Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'RECIPE',
-                entityId: updated.id,
-                action: client_1.AuditAction.UPDATE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                previousValues: existing,
-                newValues: updated,
-                reason: `Recipe update ki gayi (Owner Locked): ${updated.name}`,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'RECIPE',
+            entityId: updated.id,
+            action: client_1.AuditAction.UPDATE,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            previousValues: existing,
+            newValues: updated,
+            reason: `Recipe update ki gayi (Owner Locked): ${updated.name}`,
         });
         (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
         (0, production_capacity_1.invalidateCapacityKpisCache)();
@@ -324,21 +320,30 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.User
         if (!existing) {
             return res.status(404).json({ success: false, message: 'Recipe nahi mili' });
         }
-        await prisma_1.default.recipe.delete({
-            where: { id: req.params.id },
-        });
-        // Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'RECIPE',
-                entityId: existing.id,
-                action: client_1.AuditAction.DELETE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                previousValues: existing,
-                reason: `Recipe hatayi gayi (Owner Locked): ${existing.name}`,
-            },
+        let action = client_1.AuditAction.DELETE;
+        try {
+            await prisma_1.default.recipe.delete({
+                where: { id: req.params.id },
+            });
+        }
+        catch (err) {
+            if (!(0, deleteHelper_1.isForeignKeyError)(err))
+                throw err;
+            action = client_1.AuditAction.SOFT_DELETE;
+            await prisma_1.default.recipe.update({
+                where: { id: req.params.id },
+                data: { deletedAt: new Date() },
+            });
+        }
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'RECIPE',
+            entityId: existing.id,
+            action,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            previousValues: existing,
+            reason: `Recipe hatayi gayi (Owner Locked): ${existing.name}`,
         });
         (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
         (0, production_capacity_1.invalidateCapacityKpisCache)();

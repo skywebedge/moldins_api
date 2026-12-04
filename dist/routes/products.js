@@ -13,6 +13,7 @@ const productGradeSync_1 = require("../utils/productGradeSync");
 const factory_dashboard_1 = require("./factory-dashboard");
 const production_capacity_1 = require("./production-capacity");
 const deleteHelper_1 = require("../utils/deleteHelper");
+const auditHelper_1 = require("../utils/auditHelper");
 const router = express_1.default.Router();
 function toDecimalOrNull(val) {
     if (val === undefined || val === null || val === '')
@@ -185,18 +186,15 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
                 createdBy: req.user?.id,
             },
         });
-        // Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'PRODUCT',
-                entityId: product.id,
-                action: client_1.AuditAction.CREATE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                newValues: product,
-                reason: `Naya product joda gaya: ${product.name}`,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'PRODUCT',
+            entityId: product.id,
+            action: client_1.AuditAction.CREATE,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            newValues: product,
+            reason: `Naya product joda gaya: ${product.name}`,
         });
         (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
         (0, production_capacity_1.invalidateCapacityKpisCache)();
@@ -275,19 +273,16 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRol
                 ...(imageUrl !== undefined ? { imageUrl: imageUrl || null } : {}),
             },
         });
-        // Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'PRODUCT',
-                entityId: updated.id,
-                action: client_1.AuditAction.UPDATE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                previousValues: existing,
-                newValues: updated,
-                reason: `Product badla gaya: ${updated.name}`,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'PRODUCT',
+            entityId: updated.id,
+            action: client_1.AuditAction.UPDATE,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            previousValues: existing,
+            newValues: updated,
+            reason: `Product badla gaya: ${updated.name}`,
         });
         (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
         (0, production_capacity_1.invalidateCapacityKpisCache)();
@@ -366,18 +361,15 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.User
                 },
             });
         }
-        // Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'PRODUCT',
-                entityId: existing.id,
-                action,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                previousValues: existing,
-                reason: `Product hataya gaya: ${existing.name}`,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'PRODUCT',
+            entityId: existing.id,
+            action,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            previousValues: existing,
+            reason: `Product hataya gaya: ${existing.name}`,
         });
         (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
         (0, production_capacity_1.invalidateCapacityKpisCache)();

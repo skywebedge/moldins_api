@@ -10,6 +10,7 @@ const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
+const auditHelper_1 = require("../utils/auditHelper");
 const router = express_1.default.Router();
 const materialEntrySchema = zod_1.z.object({
     entryType: zod_1.z.nativeEnum(client_1.MaterialEntryType).default(client_1.MaterialEntryType.INWARD),
@@ -229,18 +230,15 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSto
             }
             return { entry, updatedBalance };
         });
-        // 3. Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'MATERIAL_ENTRY',
-                entityId: result.entry.id,
-                action: client_1.AuditAction.CREATE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                newValues: result.entry,
-                reason: `${entryType === client_1.MaterialEntryType.INWARD ? 'माल आवक' : 'माल खपत'} दर्ज की गई: ${rawMaterial.name} (${qtyNum} ${rawMaterial.unit})`,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'MATERIAL_ENTRY',
+            entityId: result.entry.id,
+            action: client_1.AuditAction.CREATE,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            newValues: result.entry,
+            reason: `${entryType === client_1.MaterialEntryType.INWARD ? 'माल आवक' : 'माल खपत'} दर्ज की गई: ${rawMaterial.name} (${qtyNum} ${rawMaterial.unit})`,
         });
         return res.status(201).json({
             success: true,
@@ -280,18 +278,15 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
             // 3. Re-sync raw material stock ledger
             await syncRawMaterialStock(tx, existing.rawMaterialId);
         });
-        // Audit Log
-        await prisma_1.default.auditLog.create({
-            data: {
-                entityType: 'MATERIAL_ENTRY',
-                entityId: existing.id,
-                action: client_1.AuditAction.DELETE,
-                userId: req.user?.id,
-                userPhone: req.user?.phone,
-                userRole: req.user?.role,
-                previousValues: existing,
-                reason: `माल एंट्री हटाई गई: ${existing.rawMaterial?.name} (${existing.quantity})`,
-            },
+        await (0, auditHelper_1.logAuditNonBlocking)({
+            entityType: 'MATERIAL_ENTRY',
+            entityId: existing.id,
+            action: client_1.AuditAction.DELETE,
+            userId: req.user?.id,
+            userPhone: req.user?.phone,
+            userRole: req.user?.role,
+            previousValues: existing,
+            reason: `माल एंट्री हटाई गई: ${existing.rawMaterial?.name} (${existing.quantity})`,
         });
         return res.json({
             success: true,
