@@ -119,6 +119,7 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
         if (!existing || existing.deletedAt) {
             return res.status(404).json({ success: false, error: 'इश्यू रिकॉर्ड नहीं मिला' });
         }
+        const resolvedItem = b.item !== undefined ? b.item : b.itemName;
         const resolvedRemarks = b.remarks !== undefined
             ? b.remarks || null
             : b.purpose !== undefined
@@ -127,8 +128,9 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
         const updated = await prisma_1.default.itemIssue.update({
             where: { id },
             data: {
-                ...(b.item !== undefined ? { item: b.item } : {}),
-                ...(b.issuedTo !== undefined ? { issuedTo: b.issuedTo } : {}),
+                ...(resolvedItem !== undefined ? { item: String(resolvedItem).trim() } : {}),
+                ...(b.issuedTo !== undefined ? { issuedTo: String(b.issuedTo).trim() } : {}),
+                ...(b.returnDate !== undefined ? { returnDate: b.returnDate ? new Date(b.returnDate) : null } : {}),
                 ...(b.status !== undefined ? { status: b.status } : {}),
                 ...(resolvedRemarks !== undefined ? { remarks: resolvedRemarks } : {}),
             },
@@ -174,6 +176,10 @@ router.put('/:id/return', auth_1.requireAuth, (0, auth_1.requirePermission)('can
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { id } = req.params;
+        const existing = await prisma_1.default.itemIssue.findUnique({ where: { id } });
+        if (!existing || existing.deletedAt) {
+            return res.status(404).json({ success: false, error: 'इश्यू रिकॉर्ड नहीं मिला' });
+        }
         await prisma_1.default.itemIssue.delete({
             where: { id },
         });

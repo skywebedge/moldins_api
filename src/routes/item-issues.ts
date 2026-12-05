@@ -146,6 +146,7 @@ router.put(
         return res.status(404).json({ success: false, error: 'इश्यू रिकॉर्ड नहीं मिला' });
       }
 
+      const resolvedItem = b.item !== undefined ? b.item : b.itemName;
       const resolvedRemarks =
         b.remarks !== undefined
           ? b.remarks || null
@@ -156,8 +157,9 @@ router.put(
       const updated = await prisma.itemIssue.update({
         where: { id },
         data: {
-          ...(b.item !== undefined ? { item: b.item } : {}),
-          ...(b.issuedTo !== undefined ? { issuedTo: b.issuedTo } : {}),
+          ...(resolvedItem !== undefined ? { item: String(resolvedItem).trim() } : {}),
+          ...(b.issuedTo !== undefined ? { issuedTo: String(b.issuedTo).trim() } : {}),
+          ...(b.returnDate !== undefined ? { returnDate: b.returnDate ? new Date(b.returnDate) : null } : {}),
           ...(b.status !== undefined ? { status: b.status } : {}),
           ...(resolvedRemarks !== undefined ? { remarks: resolvedRemarks } : {}),
         },
@@ -217,6 +219,10 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
+      const existing = await prisma.itemIssue.findUnique({ where: { id } });
+      if (!existing || existing.deletedAt) {
+        return res.status(404).json({ success: false, error: 'इश्यू रिकॉर्ड नहीं मिला' });
+      }
       await prisma.itemIssue.delete({
         where: { id },
       });

@@ -40,6 +40,10 @@ const partySchema = zod_1.z.object({
     address: zod_1.z.string().optional().nullable(),
     gstin: zod_1.z.string().optional().nullable(),
     pan: zod_1.z.string().optional().nullable(),
+    aadharNumber: zod_1.z.string().optional().nullable(),
+    aadharPhotoUrl: zod_1.z.string().optional().nullable(),
+    panPhotoUrl: zod_1.z.string().optional().nullable(),
+    bankPassbookPhotoUrl: zod_1.z.string().optional().nullable(),
     openingBalance: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable().default(0),
     creditLimit: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable().default(0),
 });
@@ -118,7 +122,7 @@ router.post('/', auth_1.requireAuth, async (req, res) => {
                 errors: parsed.error.errors,
             });
         }
-        const { name, nameHindi, type, phone, email, address, gstin, pan, openingBalance, creditLimit, } = parsed.data;
+        const { name, nameHindi, type, phone, email, address, gstin, pan, aadharNumber, aadharPhotoUrl, panPhotoUrl, bankPassbookPhotoUrl, openingBalance, creditLimit, } = parsed.data;
         const openingDec = toDecimalOrZero(openingBalance);
         const creditDec = toDecimalOrZero(creditLimit);
         const party = await prisma_1.default.party.create({
@@ -131,6 +135,10 @@ router.post('/', auth_1.requireAuth, async (req, res) => {
                 address: address || null,
                 gstin: gstin || null,
                 pan: pan || null,
+                aadharNumber: aadharNumber || null,
+                aadharPhotoUrl: aadharPhotoUrl || null,
+                panPhotoUrl: panPhotoUrl || null,
+                bankPassbookPhotoUrl: bankPassbookPhotoUrl || null,
                 openingBalance: openingDec,
                 currentBalance: openingDec,
                 creditLimit: creditDec,
@@ -182,7 +190,7 @@ router.put('/:id', auth_1.requireAuth, async (req, res) => {
                 message: parsed.error.errors[0]?.message || 'Invalid party details.',
             });
         }
-        const { name, nameHindi, type, phone, email, address, gstin, pan, openingBalance, creditLimit, } = parsed.data;
+        const { name, nameHindi, type, phone, email, address, gstin, pan, aadharNumber, aadharPhotoUrl, panPhotoUrl, bankPassbookPhotoUrl, openingBalance, creditLimit, } = parsed.data;
         const updated = await prisma_1.default.party.update({
             where: { id: req.params.id },
             data: {
@@ -194,6 +202,10 @@ router.put('/:id', auth_1.requireAuth, async (req, res) => {
                 ...(address !== undefined ? { address: address || null } : {}),
                 ...(gstin !== undefined ? { gstin: gstin || null } : {}),
                 ...(pan !== undefined ? { pan: pan || null } : {}),
+                ...(aadharNumber !== undefined ? { aadharNumber: aadharNumber || null } : {}),
+                ...(aadharPhotoUrl !== undefined ? { aadharPhotoUrl: aadharPhotoUrl || null } : {}),
+                ...(panPhotoUrl !== undefined ? { panPhotoUrl: panPhotoUrl || null } : {}),
+                ...(bankPassbookPhotoUrl !== undefined ? { bankPassbookPhotoUrl: bankPassbookPhotoUrl || null } : {}),
                 ...(openingBalance !== undefined ? { openingBalance: toDecimalOrZero(openingBalance) } : {}),
                 ...(creditLimit !== undefined ? { creditLimit: toDecimalOrZero(creditLimit) } : {}),
             },
