@@ -27,6 +27,7 @@ const updateUserSchema = z.object({
   email: z.string().email('Sahi email darj karein').optional().or(z.literal('')),
   phone: z.string().min(10).max(15).optional().or(z.literal('')),
   name: z.string().min(2).optional(),
+  password: z.string().min(6, 'Password kam se kam 6 aksharo ka hona chahiye').optional(),
   role: z.nativeEnum(UserRole).optional(),
   isActive: z.boolean().optional(),
   assignedSiteIds: z.array(z.string()).optional(),
@@ -232,8 +233,8 @@ router.post('/', async (req: Request, res: Response) => {
   }
 });
 
-// PUT /api/users/:id - Update user
-router.put('/:id', async (req: Request, res: Response) => {
+// PUT / PATCH /api/users/:id - Update user
+const updateUserHandler = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const parseResult = updateUserSchema.safeParse(req.body);
@@ -257,6 +258,9 @@ router.put('/:id', async (req: Request, res: Response) => {
 
     const updateData: any = {};
     if (parseResult.data.name !== undefined) updateData.name = parseResult.data.name.trim();
+    if (parseResult.data.password) {
+      updateData.passwordHash = await bcrypt.hash(parseResult.data.password, 10);
+    }
     if (parseResult.data.phone !== undefined) {
       const cleanPhone = parseResult.data.phone.trim();
       const dupPhone = await prisma.user.findFirst({ where: { phone: cleanPhone, id: { not: id } } });
@@ -351,7 +355,10 @@ router.put('/:id', async (req: Request, res: Response) => {
       message: 'User update karne me samasya aayi (Error updating user)',
     });
   }
-});
+};
+
+router.put('/:id', updateUserHandler);
+router.patch('/:id', updateUserHandler);
 
 // POST /api/users/:id/reset-password - Reset password
 router.post('/:id/reset-password', async (req: Request, res: Response) => {

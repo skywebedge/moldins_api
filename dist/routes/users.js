@@ -28,6 +28,7 @@ const updateUserSchema = zod_1.z.object({
     email: zod_1.z.string().email('Sahi email darj karein').optional().or(zod_1.z.literal('')),
     phone: zod_1.z.string().min(10).max(15).optional().or(zod_1.z.literal('')),
     name: zod_1.z.string().min(2).optional(),
+    password: zod_1.z.string().min(6, 'Password kam se kam 6 aksharo ka hona chahiye').optional(),
     role: zod_1.z.nativeEnum(client_1.UserRole).optional(),
     isActive: zod_1.z.boolean().optional(),
     assignedSiteIds: zod_1.z.array(zod_1.z.string()).optional(),
@@ -213,8 +214,8 @@ router.post('/', async (req, res) => {
         });
     }
 });
-// PUT /api/users/:id - Update user
-router.put('/:id', async (req, res) => {
+// PUT / PATCH /api/users/:id - Update user
+const updateUserHandler = async (req, res) => {
     try {
         const { id } = req.params;
         const parseResult = updateUserSchema.safeParse(req.body);
@@ -236,6 +237,9 @@ router.put('/:id', async (req, res) => {
         const updateData = {};
         if (parseResult.data.name !== undefined)
             updateData.name = parseResult.data.name.trim();
+        if (parseResult.data.password) {
+            updateData.passwordHash = await bcryptjs_1.default.hash(parseResult.data.password, 10);
+        }
         if (parseResult.data.phone !== undefined) {
             const cleanPhone = parseResult.data.phone.trim();
             const dupPhone = await prisma_1.default.user.findFirst({ where: { phone: cleanPhone, id: { not: id } } });
@@ -330,7 +334,9 @@ router.put('/:id', async (req, res) => {
             message: 'User update karne me samasya aayi (Error updating user)',
         });
     }
-});
+};
+router.put('/:id', updateUserHandler);
+router.patch('/:id', updateUserHandler);
 // POST /api/users/:id/reset-password - Reset password
 router.post('/:id/reset-password', async (req, res) => {
     try {

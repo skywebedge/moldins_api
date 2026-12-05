@@ -130,14 +130,14 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Enforce max 15-second request timeout to prevent hanging connections
+// Enforce max 30-second request timeout to prevent premature gateway timeouts on heavy reports
 app.use((req, res, next) => {
-  res.setTimeout(15000, () => {
+  res.setTimeout(30000, () => {
     if (!res.headersSent) {
-      console.warn(`[Timeout] Request ${req.method} ${req.originalUrl} exceeded 15s limit.`);
+      console.warn(`[Timeout] Request ${req.method} ${req.originalUrl} exceeded 30s limit.`);
       res.status(504).json({
         success: false,
-        message: 'Request timed out on server (exceeded 15s limit). Please retry.',
+        message: 'Server is taking a bit longer than expected. Please retry.',
       });
     }
   });
