@@ -487,6 +487,7 @@ router.put(
           OR: [{ id }, { challanNo: id }],
           deletedAt: null,
         },
+        include: { items: true },
       });
 
       if (!existing) {
@@ -560,19 +561,54 @@ router.put(
         }
       }
 
-      // Update primary challan item if provided
+      // Update primary challan item + resync StockMovement & Product.currentStock
       if (b.items && Array.isArray(b.items) && b.items.length > 0) {
         const item = b.items[0];
         if (item.productId) {
-          await prisma.challanItem.deleteMany({ where: { challanId: challanId } });
-          await prisma.challanItem.create({
-            data: {
-              challanId: challanId,
-              productId: item.productId,
-              pieces: Number(item.pieces || item.dispatchedPcs || item.quantityPcs || 1),
-              rate: Number(item.rate || b.rate || 0),
-              amount: Number(item.amount || Number(item.pieces || item.dispatchedPcs || item.quantityPcs || 1) * Number(item.rate || b.rate || 0)),
-            },
+          const oldProductIds = existing.items.map((it) => it.productId);
+          const newPieces = Number(item.pieces || item.dispatchedPcs || item.quantityPcs || 1);
+          const newRate = Number(item.rate || b.rate || 0);
+          const newAmount = Number(item.amount || newPieces * newRate);
+
+          await prisma.$transaction(async (tx) => {
+            await tx.challanItem.deleteMany({ where: { challanId } });
+            await tx.challanItem.create({
+              data: {
+                challanId,
+                productId: item.productId,
+                pieces: newPieces,
+                rate: newRate,
+                amount: newAmount,
+              },
+            });
+
+            await tx.stockMovement.deleteMany({
+              where: {
+                referenceType: 'DELIVERY_CHALLAN',
+                referenceId: challanId,
+              },
+            });
+
+            const prod = await tx.product.findUnique({ where: { id: item.productId } });
+            await tx.stockMovement.create({
+              data: {
+                itemType: StockItemType.FINISHED_PRODUCT,
+                itemId: item.productId,
+                movementType: StockMovementType.DISPATCH_OUT,
+                quantity: new Prisma.Decimal(-Math.abs(newPieces)),
+                unit: prod?.unit || 'nos',
+                rate: new Prisma.Decimal(newRate),
+                referenceType: 'DELIVERY_CHALLAN',
+                referenceId: challanId,
+                notes: `डिलीवरी चालान ${existing.challanNo} डिस्पैच (अपडेटेड)`,
+                createdBy: (req as any).user?.name || 'Dispatch Operator',
+              },
+            });
+
+            const affectedIds = new Set([...oldProductIds, item.productId]);
+            for (const pid of affectedIds) {
+              await syncProductStock(tx, pid);
+            }
           });
         }
       }

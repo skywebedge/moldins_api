@@ -5,6 +5,192 @@ import { requireAuth, requirePermission } from '../middleware/auth';
 
 const router = express.Router();
 
+function toDateKey(d: Date | string | null | undefined): string {
+  if (!d) return '';
+  const dt = d instanceof Date ? d : new Date(d);
+  if (Number.isNaN(dt.getTime())) return '';
+  return dt.toISOString().slice(0, 10);
+}
+
+// GET /api/stock-forecast/register - Complete Stock Register with Opening, Inward/Produced, Outward/Dispatched, and Closing Stock
+router.get('/register', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
+  try {
+    const fromDate = typeof req.query.fromDate === 'string' && req.query.fromDate.trim() ? req.query.fromDate.trim().slice(0, 10) : '';
+    const toDate = typeof req.query.toDate === 'string' && req.query.toDate.trim() ? req.query.toDate.trim().slice(0, 10) : '';
+
+    const [products, rawMaterials, movements, productions, challans, materialEntries, breakages] = await Promise.all([
+      prisma.product.findMany({
+        where: { deletedAt: null },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.rawMaterial.findMany({
+        where: { deletedAt: null },
+        orderBy: { name: 'asc' },
+        include: { category: true },
+      }),
+      prisma.stockMovement.findMany({
+        where: { deletedAt: null },
+        select: {
+          itemType: true,
+          itemId: true,
+          movementType: true,
+          quantity: true,
+          referenceType: true,
+          referenceId: true,
+          createdAt: true,
+        },
+      }),
+      prisma.dailyProduction.findMany({
+        where: { deletedAt: null },
+        select: { id: true, productionDate: true },
+      }),
+      prisma.deliveryChallan.findMany({
+        where: { deletedAt: null },
+        select: { id: true, date: true },
+      }),
+      prisma.materialEntry.findMany({
+        where: { deletedAt: null },
+        select: { id: true, entryDate: true },
+      }),
+      prisma.mouldBreakage.findMany({
+        where: { deletedAt: null },
+        select: { id: true, breakageDate: true },
+      }),
+    ]);
+
+    const refDateMap = new Map<string, string>();
+    productions.forEach((p) => refDateMap.set(`PRODUCTION:${p.id}`, toDateKey(p.productionDate)));
+    challans.forEach((c) => refDateMap.set(`DELIVERY_CHALLAN:${c.id}`, toDateKey(c.date)));
+    materialEntries.forEach((e) => refDateMap.set(`MATERIAL_ENTRY:${e.id}`, toDateKey(e.entryDate)));
+    breakages.forEach((b) => refDateMap.set(`MOULD_BREAKAGE:${b.id}`, toDateKey(b.breakageDate)));
+
+    type Accumulator = {
+      opening: number;
+      inward: number;
+      outward: number;
+      dispatched: number;
+      breakage: number;
+      totalAllMovements: number;
+    };
+
+    const prodStats = new Map<string, Accumulator>();
+    const rmStats = new Map<string, Accumulator>();
+
+    const getAcc = (map: Map<string, Accumulator>, id: string): Accumulator => {
+      let acc = map.get(id);
+      if (!acc) {
+        acc = { opening: 0, inward: 0, outward: 0, dispatched: 0, breakage: 0, totalAllMovements: 0 };
+        map.set(id, acc);
+      }
+      return acc;
+    };
+
+    for (const mov of movements) {
+      const targetMap = mov.itemType === StockItemType.FINISHED_PRODUCT ? prodStats : rmStats;
+      const acc = getAcc(targetMap, mov.itemId);
+      const qty = Number(mov.quantity) || 0;
+      acc.totalAllMovements += qty;
+
+      const refKey = mov.referenceType && mov.referenceId ? `${mov.referenceType}:${mov.referenceId}` : '';
+      const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(mov.createdAt);
+
+      if (fromDate && movDate && movDate < fromDate) {
+        acc.opening += qty;
+      } else if (!toDate || !movDate || movDate <= toDate) {
+        if (qty >= 0) {
+          acc.inward += qty;
+        } else {
+          const absQty = Math.abs(qty);
+          acc.outward += absQty;
+          if (mov.movementType === StockMovementType.DISPATCH_OUT) {
+            acc.dispatched += absQty;
+          } else if (mov.movementType === StockMovementType.BREAKAGE) {
+            acc.breakage += absQty;
+          }
+        }
+      }
+    }
+
+    const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+    const productRows = products.map((p) => {
+      const acc = prodStats.get(p.id) || {
+        opening: 0,
+        inward: 0,
+        outward: 0,
+        dispatched: 0,
+        breakage: 0,
+        totalAllMovements: 0,
+      };
+      const liveStock = Number(p.currentStock) || 0;
+      const baselineOffset = liveStock - acc.totalAllMovements;
+      const openingStock = round2(acc.opening + baselineOffset);
+      const inwardQty = round2(acc.inward);
+      const outwardQty = round2(acc.outward);
+      const closingStock = round2(openingStock + inwardQty - outwardQty);
+
+      return {
+        ...p,
+        productType: p.type,
+        sellingPrice: Number(p.sellingPrice) || 0,
+        minStock: Number(p.minStock) || 0,
+        currentStock: liveStock,
+        openingStock,
+        inwardQty,
+        outwardQty,
+        dispatchedQty: round2(acc.dispatched),
+        breakageQty: round2(acc.breakage),
+        closingStock,
+      };
+    });
+
+    const rawMaterialRows = rawMaterials.map((m) => {
+      const acc = rmStats.get(m.id) || {
+        opening: 0,
+        inward: 0,
+        outward: 0,
+        dispatched: 0,
+        breakage: 0,
+        totalAllMovements: 0,
+      };
+      const liveStock = Number(m.currentStock) || 0;
+      const baselineOffset = liveStock - acc.totalAllMovements;
+      const openingStock = round2(acc.opening + baselineOffset);
+      const inwardQty = round2(acc.inward);
+      const outwardQty = round2(acc.outward);
+      const closingStock = round2(openingStock + inwardQty - outwardQty);
+      const rate = Number(m.avgPurchaseRate) || 0;
+
+      return {
+        ...m,
+        costPerUnit: rate,
+        avgPurchaseRate: rate,
+        minStock: Number(m.minStock) || 0,
+        currentStock: liveStock,
+        openingStock,
+        inwardQty,
+        outwardQty,
+        closingStock,
+      };
+    });
+
+    return res.json({
+      success: true,
+      data: {
+        products: productRows,
+        rawMaterials: rawMaterialRows,
+        period: {
+          fromDate: fromDate || null,
+          toDate: toDate || null,
+        },
+      },
+    });
+  } catch (error: any) {
+    console.error('Error building stock register:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load stock register.' });
+  }
+});
+
 // GET /api/stock-forecast - Low Stock & Forecast with Recipe Variance
 router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
   try {

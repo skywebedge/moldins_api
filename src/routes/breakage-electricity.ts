@@ -228,15 +228,35 @@ router.put(
       const { id } = req.params;
       const b = req.body;
       const bDate = b.breakageDate || b.date;
-      const updated = await prisma.mouldBreakage.update({
-        where: { id },
-        data: {
-          ...(bDate ? { breakageDate: new Date(bDate) } : {}),
-          ...(b.mouldName !== undefined ? { mouldName: b.mouldName } : {}),
-          ...(b.mouldCategory !== undefined ? { mouldCategory: b.mouldCategory } : {}),
-          ...(b.piecesBroken !== undefined ? { piecesBroken: new Prisma.Decimal(Number(b.piecesBroken) || 0) } : {}),
-          ...(b.remarks !== undefined ? { remarks: b.remarks || null } : {}),
-        },
+      const updated = await prisma.$transaction(async (tx) => {
+        const rec = await tx.mouldBreakage.update({
+          where: { id },
+          data: {
+            ...(bDate ? { breakageDate: new Date(bDate) } : {}),
+            ...(b.mouldName !== undefined ? { mouldName: b.mouldName } : {}),
+            ...(b.mouldCategory !== undefined ? { mouldCategory: b.mouldCategory } : {}),
+            ...(b.piecesBroken !== undefined ? { piecesBroken: new Prisma.Decimal(Number(b.piecesBroken) || 0) } : {}),
+            ...(b.remarks !== undefined ? { remarks: b.remarks || null } : {}),
+          },
+        });
+
+        if (b.piecesBroken !== undefined) {
+          const linkedMovs = await tx.stockMovement.findMany({
+            where: { referenceType: 'MOULD_BREAKAGE', referenceId: id, deletedAt: null },
+          });
+          if (linkedMovs.length > 0) {
+            await tx.stockMovement.updateMany({
+              where: { referenceType: 'MOULD_BREAKAGE', referenceId: id, deletedAt: null },
+              data: { quantity: new Prisma.Decimal(-Math.abs(Number(b.piecesBroken) || 0)) },
+            });
+            for (const m of linkedMovs) {
+              if (m.itemType === StockItemType.FINISHED_PRODUCT) {
+                await syncProductStock(tx, m.itemId);
+              }
+            }
+          }
+        }
+        return rec;
       });
       return res.json({ success: true, data: updated, message: 'मोल्ड टूट-फूट अपडेट हुई' });
     } catch (error: any) {
