@@ -149,9 +149,9 @@ router.post('/cash-given', auth_1.requireAuth, (0, auth_1.requirePermission)('ca
 // GET /api/daily-expenses/daybook - Get complete Daybook / रोजनामचा (Opening, Inward, Outward, Closing) for a given date
 router.get('/daybook', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
-        const dateStr = String(req.query.date || new Date().toISOString().split('T')[0]);
-        const startOfDay = new Date(`${dateStr}T00:00:00.000`);
-        const endOfDay = new Date(`${dateStr}T23:59:59.999`);
+        const dateStr = String(req.query.date || new Date().toISOString().split('T')[0]).slice(0, 10);
+        const startOfDay = new Date(`${dateStr}T00:00:00.000Z`);
+        const endOfDay = new Date(`${dateStr}T23:59:59.999Z`);
         // 1. Calculate opening balance (all prior cash inward minus all prior expenses)
         const priorInward = await prisma_1.default.cashGiven.findMany({
             where: { deletedAt: null, givenDate: { lt: startOfDay } },

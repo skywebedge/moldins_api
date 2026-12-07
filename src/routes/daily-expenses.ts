@@ -179,9 +179,9 @@ router.get(
   requirePermission('canAccessFactory'),
   async (req: Request, res: Response) => {
     try {
-      const dateStr = String(req.query.date || new Date().toISOString().split('T')[0]);
-      const startOfDay = new Date(`${dateStr}T00:00:00.000`);
-      const endOfDay = new Date(`${dateStr}T23:59:59.999`);
+      const dateStr = String(req.query.date || new Date().toISOString().split('T')[0]).slice(0, 10);
+      const startOfDay = new Date(`${dateStr}T00:00:00.000Z`);
+      const endOfDay = new Date(`${dateStr}T23:59:59.999Z`);
 
       // 1. Calculate opening balance (all prior cash inward minus all prior expenses)
       const priorInward = await prisma.cashGiven.findMany({
