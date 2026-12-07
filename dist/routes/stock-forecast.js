@@ -7,6 +7,8 @@ const express_1 = __importDefault(require("express"));
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const daily_production_1 = require("./daily-production");
+const material_entries_1 = require("./material-entries");
 const router = express_1.default.Router();
 function toDateKey(d) {
     if (!d)
@@ -80,9 +82,10 @@ router.get('/register', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
             const acc = getAcc(targetMap, mov.itemId);
             const qty = Number(mov.quantity) || 0;
             acc.totalAllMovements += qty;
+            const isOpeningEntry = mov.referenceType === 'OPENING_STOCK';
             const refKey = mov.referenceType && mov.referenceId ? `${mov.referenceType}:${mov.referenceId}` : '';
             const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(mov.createdAt);
-            if (fromDate && movDate && movDate < fromDate) {
+            if (isOpeningEntry || (fromDate && movDate && movDate < fromDate)) {
                 acc.opening += qty;
             }
             else if (!toDate || !movDate || movDate <= toDate) {
@@ -174,6 +177,77 @@ router.get('/register', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
     catch (error) {
         console.error('Error building stock register:', error);
         return res.status(500).json({ success: false, message: 'Failed to load stock register.' });
+    }
+});
+// POST /api/stock-forecast/opening - Set/update opening stock balance for a finished product or raw material
+router.post('/opening', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
+    try {
+        const { itemType, itemId, openingStock } = req.body || {};
+        const validType = itemType === client_1.StockItemType.FINISHED_PRODUCT || itemType === client_1.StockItemType.RAW_MATERIAL
+            ? itemType
+            : null;
+        if (!validType || !itemId || typeof itemId !== 'string') {
+            return res.status(400).json({ success: false, message: 'Valid itemType and itemId are required.' });
+        }
+        const qtyNum = Number(openingStock);
+        if (!Number.isFinite(qtyNum) || qtyNum < 0) {
+            return res.status(400).json({ success: false, message: 'Opening stock must be 0 or a positive number.' });
+        }
+        const updatedStock = await prisma_1.default.$transaction(async (tx) => {
+            let unit = 'nos';
+            if (validType === client_1.StockItemType.FINISHED_PRODUCT) {
+                const prod = await tx.product.findFirst({ where: { id: itemId, deletedAt: null } });
+                if (!prod)
+                    throw new Error('NOT_FOUND');
+                unit = prod.unit || 'nos';
+            }
+            else {
+                const rm = await tx.rawMaterial.findFirst({ where: { id: itemId, deletedAt: null } });
+                if (!rm)
+                    throw new Error('NOT_FOUND');
+                unit = rm.unit || 'KG';
+            }
+            await tx.stockMovement.deleteMany({
+                where: {
+                    itemType: validType,
+                    itemId,
+                    referenceType: 'OPENING_STOCK',
+                    referenceId: itemId,
+                },
+            });
+            if (qtyNum !== 0) {
+                await tx.stockMovement.create({
+                    data: {
+                        itemType: validType,
+                        itemId,
+                        movementType: client_1.StockMovementType.ADJUSTMENT,
+                        quantity: new client_1.Prisma.Decimal(qtyNum),
+                        unit,
+                        referenceType: 'OPENING_STOCK',
+                        referenceId: itemId,
+                        notes: `Opening stock set to ${qtyNum} ${unit}`,
+                        createdBy: req.user?.name || 'Factory Manager',
+                        createdAt: new Date('2000-01-01T00:00:00.000Z'),
+                    },
+                });
+            }
+            if (validType === client_1.StockItemType.FINISHED_PRODUCT) {
+                return await (0, daily_production_1.syncProductStock)(tx, itemId);
+            }
+            return await (0, material_entries_1.syncRawMaterialStock)(tx, itemId);
+        });
+        return res.json({
+            success: true,
+            message: 'Opening stock updated successfully.',
+            data: { itemType: validType, itemId, openingStock: qtyNum, currentStock: Number(updatedStock) },
+        });
+    }
+    catch (error) {
+        if (error?.message === 'NOT_FOUND') {
+            return res.status(404).json({ success: false, message: 'Stock item not found.' });
+        }
+        console.error('Error setting opening stock:', error);
+        return res.status(500).json({ success: false, message: 'Failed to update opening stock.' });
     }
 });
 // GET /api/stock-forecast - Low Stock & Forecast with Recipe Variance

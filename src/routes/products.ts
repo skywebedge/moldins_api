@@ -1,6 +1,6 @@
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
-import { UserRole, ConcreteGrade, AuditAction, Prisma } from '@prisma/client';
+import { UserRole, ConcreteGrade, AuditAction, StockMovementType, StockItemType, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission, requireRole } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
@@ -9,6 +9,7 @@ import { invalidateFactoryDashboardCache } from './factory-dashboard';
 import { invalidateCapacityKpisCache } from './production-capacity';
 import { archiveUniqueValue, isForeignKeyError } from '../utils/deleteHelper';
 import { logAuditNonBlocking } from '../utils/auditHelper';
+import { syncProductStock } from './daily-production';
 
 const router = express.Router();
 
@@ -37,6 +38,7 @@ const productSchema = z.object({
   unit: z.string().default('nos'),
   sellingPrice: z.union([z.number(), z.string()]).default(0),
   minStock: z.union([z.number(), z.string()]).default(0),
+  openingStock: z.union([z.number(), z.string()]).optional().nullable().default(0),
   weightKg: z.union([z.number(), z.string()]).optional().nullable(),
   isFactoryProduct: z.boolean().default(false),
   imageUrl: z.string().optional().nullable(),
@@ -173,6 +175,7 @@ router.post(
         unit,
         sellingPrice,
         minStock,
+        openingStock,
         weightKg,
         isFactoryProduct,
         imageUrl,
@@ -195,27 +198,50 @@ router.post(
         }
       }
 
-      const product = await prisma.product.create({
-        data: {
-          name,
-          code: finalCode,
-          type,
-          designName: designName || null,
-          colour: colour || null,
-          size: computedSize,
-          length: toDecimalOrNull(length),
-          width: toDecimalOrNull(width),
-          height: toDecimalOrNull(height),
-          thickness: toDecimalOrNull(thickness),
-          grade,
-          unit: unit || 'nos',
-          sellingPrice: toDecimalOrZero(sellingPrice),
-          minStock: toDecimalOrZero(minStock),
-          weightKg: toDecimalOrZero(weightKg),
-          isFactoryProduct: Boolean(isFactoryProduct),
-          imageUrl: imageUrl || null,
-          createdBy: req.user?.id,
-        },
+      const openingNum = Number(openingStock) || 0;
+      const product = await prisma.$transaction(async (tx) => {
+        const created = await tx.product.create({
+          data: {
+            name,
+            code: finalCode,
+            type,
+            designName: designName || null,
+            colour: colour || null,
+            size: computedSize,
+            length: toDecimalOrNull(length),
+            width: toDecimalOrNull(width),
+            height: toDecimalOrNull(height),
+            thickness: toDecimalOrNull(thickness),
+            grade,
+            unit: unit || 'nos',
+            sellingPrice: toDecimalOrZero(sellingPrice),
+            minStock: toDecimalOrZero(minStock),
+            weightKg: toDecimalOrZero(weightKg),
+            isFactoryProduct: Boolean(isFactoryProduct),
+            imageUrl: imageUrl || null,
+            createdBy: req.user?.id,
+          },
+        });
+
+        if (openingNum > 0) {
+          await tx.stockMovement.create({
+            data: {
+              itemType: StockItemType.FINISHED_PRODUCT,
+              itemId: created.id,
+              movementType: StockMovementType.ADJUSTMENT,
+              quantity: new Prisma.Decimal(openingNum),
+              unit: created.unit || 'nos',
+              referenceType: 'OPENING_STOCK',
+              referenceId: created.id,
+              notes: `Initial opening stock (${openingNum} ${created.unit || 'nos'})`,
+              createdBy: req.user?.name || 'Factory Manager',
+              createdAt: new Date('2000-01-01T00:00:00.000Z'),
+            },
+          });
+          await syncProductStock(tx, created.id);
+        }
+
+        return tx.product.findUniqueOrThrow({ where: { id: created.id } });
       });
 
       await logAuditNonBlocking({

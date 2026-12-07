@@ -14,6 +14,7 @@ const factory_dashboard_1 = require("./factory-dashboard");
 const production_capacity_1 = require("./production-capacity");
 const deleteHelper_1 = require("../utils/deleteHelper");
 const auditHelper_1 = require("../utils/auditHelper");
+const daily_production_1 = require("./daily-production");
 const router = express_1.default.Router();
 function toDecimalOrNull(val) {
     if (val === undefined || val === null || val === '')
@@ -39,6 +40,7 @@ const productSchema = zod_1.z.object({
     unit: zod_1.z.string().default('nos'),
     sellingPrice: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     minStock: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
+    openingStock: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable().default(0),
     weightKg: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
     isFactoryProduct: zod_1.z.boolean().default(false),
     imageUrl: zod_1.z.string().optional().nullable(),
@@ -147,7 +149,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
                 errors: parsed.error.errors,
             });
         }
-        const { name, code, type, designName, colour, size, length, width, height, thickness, grade, unit, sellingPrice, minStock, weightKg, isFactoryProduct, imageUrl, } = parsed.data;
+        const { name, code, type, designName, colour, size, length, width, height, thickness, grade, unit, sellingPrice, minStock, openingStock, weightKg, isFactoryProduct, imageUrl, } = parsed.data;
         const computedSize = size?.trim() || (length && width ? `${length} x ${width}` : 'Standard');
         let finalCode = (code || `PROD-${Date.now().toString().slice(-6)}`).trim();
         const existingProduct = await prisma_1.default.product.findFirst({
@@ -164,27 +166,48 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
                 finalCode = `${finalCode}-${Date.now().toString().slice(-4)}`;
             }
         }
-        const product = await prisma_1.default.product.create({
-            data: {
-                name,
-                code: finalCode,
-                type,
-                designName: designName || null,
-                colour: colour || null,
-                size: computedSize,
-                length: toDecimalOrNull(length),
-                width: toDecimalOrNull(width),
-                height: toDecimalOrNull(height),
-                thickness: toDecimalOrNull(thickness),
-                grade,
-                unit: unit || 'nos',
-                sellingPrice: toDecimalOrZero(sellingPrice),
-                minStock: toDecimalOrZero(minStock),
-                weightKg: toDecimalOrZero(weightKg),
-                isFactoryProduct: Boolean(isFactoryProduct),
-                imageUrl: imageUrl || null,
-                createdBy: req.user?.id,
-            },
+        const openingNum = Number(openingStock) || 0;
+        const product = await prisma_1.default.$transaction(async (tx) => {
+            const created = await tx.product.create({
+                data: {
+                    name,
+                    code: finalCode,
+                    type,
+                    designName: designName || null,
+                    colour: colour || null,
+                    size: computedSize,
+                    length: toDecimalOrNull(length),
+                    width: toDecimalOrNull(width),
+                    height: toDecimalOrNull(height),
+                    thickness: toDecimalOrNull(thickness),
+                    grade,
+                    unit: unit || 'nos',
+                    sellingPrice: toDecimalOrZero(sellingPrice),
+                    minStock: toDecimalOrZero(minStock),
+                    weightKg: toDecimalOrZero(weightKg),
+                    isFactoryProduct: Boolean(isFactoryProduct),
+                    imageUrl: imageUrl || null,
+                    createdBy: req.user?.id,
+                },
+            });
+            if (openingNum > 0) {
+                await tx.stockMovement.create({
+                    data: {
+                        itemType: client_1.StockItemType.FINISHED_PRODUCT,
+                        itemId: created.id,
+                        movementType: client_1.StockMovementType.ADJUSTMENT,
+                        quantity: new client_1.Prisma.Decimal(openingNum),
+                        unit: created.unit || 'nos',
+                        referenceType: 'OPENING_STOCK',
+                        referenceId: created.id,
+                        notes: `Initial opening stock (${openingNum} ${created.unit || 'nos'})`,
+                        createdBy: req.user?.name || 'Factory Manager',
+                        createdAt: new Date('2000-01-01T00:00:00.000Z'),
+                    },
+                });
+                await (0, daily_production_1.syncProductStock)(tx, created.id);
+            }
+            return tx.product.findUniqueOrThrow({ where: { id: created.id } });
         });
         await (0, auditHelper_1.logAuditNonBlocking)({
             entityType: 'PRODUCT',
