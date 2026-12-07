@@ -58,7 +58,7 @@ async function ensureSampleStaff() {
   }
 }
 
-// GET /api/attendance/staff - List staff roster
+// GET /api/attendance/staff - List staff roster (synced with Staff Access Users)
 router.get(
   '/staff',
   requireAuth,
@@ -66,10 +66,47 @@ router.get(
   async (_req: Request, res: Response) => {
     try {
       await ensureSampleStaff();
-      const staffList = await prisma.staff.findMany({
-        where: { deletedAt: null, isActive: true },
-        orderBy: { name: 'asc' },
-      });
+      const [existingStaff, activeUsers] = await Promise.all([
+        prisma.staff.findMany({
+          where: { deletedAt: null, isActive: true },
+          orderBy: { name: 'asc' },
+        }),
+        prisma.user.findMany({
+          where: { deletedAt: null },
+          select: { id: true, name: true, phone: true, role: true, isActive: true },
+        }),
+      ]);
+
+      // Auto-sync any Staff Access user missing from Attendance Staff roster
+      const staffPhones = new Set(existingStaff.map((s) => (s.phone || '').trim()).filter(Boolean));
+      const staffNames = new Set(existingStaff.map((s) => s.name.trim().toLowerCase()));
+      let addedAny = false;
+      for (const u of activeUsers) {
+        const uPhone = (u.phone || '').trim();
+        const uName = u.name.trim().toLowerCase();
+        if ((uPhone && staffPhones.has(uPhone)) || staffNames.has(uName)) continue;
+        await prisma.staff.create({
+          data: {
+            name: u.name.trim(),
+            phone: uPhone || null,
+            role: u.role || 'Staff',
+            salaryType: 'MONTHLY',
+            dailyRate: new Prisma.Decimal(0),
+            monthlySalary: new Prisma.Decimal(0),
+            isActive: true,
+            createdBy: 'System Sync',
+          },
+        });
+        addedAny = true;
+      }
+
+      const staffList = addedAny
+        ? await prisma.staff.findMany({
+            where: { deletedAt: null, isActive: true },
+            orderBy: { name: 'asc' },
+          })
+        : existingStaff;
+
       return res.json({ success: true, data: staffList });
     } catch (error: any) {
       console.error('Error fetching staff list:', error);
@@ -109,6 +146,34 @@ router.post(
           createdBy: (req as any).user?.name,
         },
       });
+
+      // Sync to Staff Access (User) with zero app access (isActive: false) by default
+      try {
+        const cleanPhone = (data.phone || '').trim() || `staff_${staff.id.slice(-8)}`;
+        const existingUser = await prisma.user.findFirst({
+          where: {
+            OR: [
+              { phone: cleanPhone },
+              { name: staff.name },
+            ],
+          },
+        });
+        if (!existingUser) {
+          await prisma.user.create({
+            data: {
+              phone: cleanPhone,
+              name: staff.name,
+              password: '$2a$12$disabledplaceholderhash000000000000000000000000000000',
+              role: 'STORE_KEEPER',
+              isActive: false,
+              createdBy: (req as any).user?.id || 'Attendance Sync',
+            },
+          });
+        }
+      } catch (syncErr) {
+        console.warn('Staff->User sync warning:', syncErr);
+      }
+
       return res.status(201).json({ success: true, data: staff });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });

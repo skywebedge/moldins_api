@@ -50,6 +50,7 @@ const deliveryChallanSchema = z.object({
   loadingCharges: z.union([z.number(), z.string()]).default(0),
   transportCharges: z.union([z.number(), z.string()]).default(0),
   unloadingCharges: z.union([z.number(), z.string()]).default(0),
+  gstRate: z.union([z.number(), z.string()]).default(0),
   photoUrl: z.string().optional().nullable(),
   isGpsMissing: z.boolean().default(false),
   latitude: z.union([z.number(), z.string()]).optional().nullable(),
@@ -299,18 +300,24 @@ router.post(
         };
       });
 
-      // 3. Process Freight Charges & Total Amount
-      // Total = Items Amount + Truck Rent + Loading + Transport + Unloading
+      // 3. Process Freight Charges, GST & Total Amount
+      // Total = Items Amount + Logistics (Truck Rent + Loading + Transport + Unloading) + GST
       const truckRent = new Prisma.Decimal(data.truckRent || 0);
       const loadingCharges = new Prisma.Decimal(data.loadingCharges || 0);
       const transportCharges = new Prisma.Decimal(data.transportCharges || 0);
       const unloadingCharges = new Prisma.Decimal(data.unloadingCharges || 0);
+      const gstRate = new Prisma.Decimal(data.gstRate || 0);
 
-      const totalAmount = itemsAmount
+      const taxableAmount = itemsAmount
         .add(truckRent)
         .add(loadingCharges)
         .add(transportCharges)
         .add(unloadingCharges);
+      const gstAmount = gstRate.gt(0)
+        ? taxableAmount.mul(gstRate).div(100)
+        : new Prisma.Decimal(0);
+
+      const totalAmount = taxableAmount.add(gstAmount);
 
       const challanNo = data.challanNo || (await generateChallanNumber());
       if (data.challanNo) {
@@ -346,6 +353,8 @@ router.post(
             loadingCharges,
             transportCharges,
             unloadingCharges,
+            gstRate,
+            gstAmount,
             itemsAmount,
             totalAmount,
             photoUrl: data.photoUrl,
@@ -524,6 +533,8 @@ router.put(
           ...(b.loadingCharges !== undefined ? { loadingCharges: new Prisma.Decimal(Number(b.loadingCharges) || 0) } : {}),
           ...(b.transportCharges !== undefined ? { transportCharges: new Prisma.Decimal(Number(b.transportCharges) || 0) } : {}),
           ...(b.unloadingCharges !== undefined ? { unloadingCharges: new Prisma.Decimal(Number(b.unloadingCharges) || 0) } : {}),
+          ...(b.gstRate !== undefined ? { gstRate: new Prisma.Decimal(Number(b.gstRate) || 0) } : {}),
+          ...(b.gstAmount !== undefined ? { gstAmount: new Prisma.Decimal(Number(b.gstAmount) || 0) } : {}),
           ...(b.itemsAmount !== undefined ? { itemsAmount: new Prisma.Decimal(Number(b.itemsAmount) || 0) } : {}),
           ...(b.totalAmount !== undefined ? { totalAmount: new Prisma.Decimal(Number(b.totalAmount) || 0) } : {}),
           ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),

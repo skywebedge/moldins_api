@@ -9,10 +9,12 @@ const router = express.Router();
 
 const itemIssueSchema = z.object({
   item: z.string().min(1, 'सामान / टूल का नाम आवश्यक है'),
+  consumableId: z.string().optional().nullable(),
   issuedTo: z.string().min(1, 'प्राप्तकर्ता व्यक्ति का नाम आवश्यक है'),
   issueDate: z.string().optional(),
   returnDate: z.string().optional().nullable(),
   remarks: z.string().optional().nullable(),
+  photoUrl: z.string().optional().nullable(),
 });
 
 // GET /api/item-issues - List paginated issued items with overdue alert flag
@@ -90,11 +92,13 @@ router.post(
       const record = await prisma.itemIssue.create({
         data: {
           item: data.item,
+          consumableId: data.consumableId || null,
           issuedTo: data.issuedTo,
           issueDate: data.issueDate ? new Date(data.issueDate) : new Date(),
           returnDate: data.returnDate ? new Date(data.returnDate) : null,
           status: IssueStatus.ISSUED,
           remarks: data.remarks,
+          photoUrl: data.photoUrl || null,
           createdBy: (req as any).user?.name,
         },
       });
@@ -158,10 +162,12 @@ router.put(
         where: { id },
         data: {
           ...(resolvedItem !== undefined ? { item: String(resolvedItem).trim() } : {}),
+          ...(b.consumableId !== undefined ? { consumableId: b.consumableId || null } : {}),
           ...(b.issuedTo !== undefined ? { issuedTo: String(b.issuedTo).trim() } : {}),
           ...(b.returnDate !== undefined ? { returnDate: b.returnDate ? new Date(b.returnDate) : null } : {}),
           ...(b.status !== undefined ? { status: b.status } : {}),
           ...(resolvedRemarks !== undefined ? { remarks: resolvedRemarks } : {}),
+          ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),
         },
       });
 

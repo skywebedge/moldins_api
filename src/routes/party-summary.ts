@@ -83,6 +83,11 @@ router.get(
         where: { deletedAt: null, ...dateFilterDate },
       });
 
+      // 6. Aggregate factory payment transactions per party
+      const paymentTransactions = await prisma.paymentTransaction.findMany({
+        where: { deletedAt: null, ...dateFilterDate },
+      });
+
       const partySummaryList = parties.map((p) => {
         // Inward entries for this party (as supplier)
         const inwardItems = materialEntries.filter((m) => m.supplierId === p.id);
@@ -114,15 +119,39 @@ router.get(
         const partyQuotes = quotations.filter((q) => q.partyId === p.id);
         const quotedTotal = partyQuotes.reduce((sum, q) => sum + Number(q.totalAmount || 0), 0);
 
-        const currentBalance =
-          p.type === 'SUB_CONTRACTOR' ? contractorBalance : Number(p.currentBalance || 0);
+        // Factory payment transactions matching this party name
+        const partyNorm = p.name.trim().toLowerCase();
+        const partyPayments = paymentTransactions.filter(
+          (tx) => (tx.partyName || '').trim().toLowerCase() === partyNorm
+        );
+        const paymentsReceived = partyPayments
+          .filter((tx) => tx.type === 'INWARD_RECEIPT' || tx.type === 'ADVANCE_RECEIVED')
+          .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+        const paymentsPaid = partyPayments
+          .filter((tx) => tx.type === 'OUTWARD_PAYMENT' || tx.type === 'ADVANCE_GIVEN')
+          .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
 
-        // Paid Out calculation
+        const totalClientReceived = paymentsReceived + cashOutward;
+        const computedClientBalance = outwardTotal - totalClientReceived;
+        const computedSupplierBalance = inwardTotal - paymentsPaid;
+
+        const currentBalance =
+          p.type === 'SUB_CONTRACTOR'
+            ? contractorBalance
+            : p.type === 'CLIENT'
+            ? (outwardTotal > 0 || totalClientReceived > 0 ? computedClientBalance : Number(p.currentBalance || 0))
+            : p.type === 'SUPPLIER'
+            ? (inwardTotal > 0 || paymentsPaid > 0 ? computedSupplierBalance : Number(p.currentBalance || 0))
+            : Number(p.currentBalance || 0);
+
+        // Paid Out / Received calculation
         const paidOut =
           p.type === 'SUB_CONTRACTOR'
             ? contractorPaidTotal
             : p.type === 'CLIENT'
-            ? cashOutward
+            ? totalClientReceived
+            : paymentsPaid > 0
+            ? paymentsPaid
             : inwardTotal;
 
         return {
@@ -233,19 +262,44 @@ router.get(
         inwardTotal = contractorWorkTotal;
       }
 
+      const paymentTransactions = await prisma.paymentTransaction.findMany({
+        where: {
+          deletedAt: null,
+          partyName: { equals: party.name },
+          ...dateFilterDate,
+        },
+        orderBy: { date: 'desc' },
+      });
+      const paymentsReceived = paymentTransactions
+        .filter((tx) => tx.type === 'INWARD_RECEIPT' || tx.type === 'ADVANCE_RECEIVED')
+        .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+      const paymentsPaid = paymentTransactions
+        .filter((tx) => tx.type === 'OUTWARD_PAYMENT' || tx.type === 'ADVANCE_GIVEN')
+        .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+
       const netPnL = outwardTotal - inwardTotal;
-      const currentBalance =
-        party.type === 'SUB_CONTRACTOR' ? contractorBalance : Number(party.currentBalance || 0);
 
       const cashOutward = deliveryChallans
         .filter((c) => c.paymentMode === 'CASH')
         .reduce((sum, c) => sum + Number(c.totalAmount || 0), 0);
 
+      const totalClientReceived = paymentsReceived + cashOutward;
+      const currentBalance =
+        party.type === 'SUB_CONTRACTOR'
+          ? contractorBalance
+          : party.type === 'CLIENT'
+          ? (outwardTotal > 0 || totalClientReceived > 0 ? outwardTotal - totalClientReceived : Number(party.currentBalance || 0))
+          : party.type === 'SUPPLIER'
+          ? (inwardTotal > 0 || paymentsPaid > 0 ? inwardTotal - paymentsPaid : Number(party.currentBalance || 0))
+          : Number(party.currentBalance || 0);
+
       const paidOut =
         party.type === 'SUB_CONTRACTOR'
           ? contractorPaidTotal
           : party.type === 'CLIENT'
-          ? cashOutward
+          ? totalClientReceived
+          : paymentsPaid > 0
+          ? paymentsPaid
           : inwardTotal;
 
       // Construct Unified Date-wise Ledger

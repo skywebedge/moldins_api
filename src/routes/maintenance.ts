@@ -9,8 +9,11 @@ const router = express.Router();
 
 const maintenanceSchema = z.object({
   maintenanceDate: z.string().optional(),
+  entryType: z.enum(['MAINTENANCE', 'LOGBOOK']).default('MAINTENANCE'),
   itemMachine: z.string().min(1, 'मशीन / उपकरण का नाम आवश्यक है'),
-  technicianName: z.string().min(1, 'मिस्त्री / तकनीशियन का नाम आवश्यक है'),
+  technicianName: z.string().default('Operator'),
+  hoursRun: z.union([z.number(), z.string()]).default(0),
+  workDone: z.string().optional().nullable(),
   materialUsed: z.string().optional().nullable(),
   labourCost: z.union([z.number(), z.string()]).default(0),
   materialCost: z.union([z.number(), z.string()]).default(0),
@@ -92,8 +95,11 @@ router.post(
       const record = await prisma.factoryMaintenance.create({
         data: {
           maintenanceDate: data.maintenanceDate ? new Date(data.maintenanceDate) : new Date(),
+          entryType: data.entryType || 'MAINTENANCE',
           itemMachine: data.itemMachine,
-          technicianName: data.technicianName,
+          technicianName: data.technicianName || 'Operator',
+          hoursRun: new Prisma.Decimal(Number(data.hoursRun || 0)),
+          workDone: data.workDone || null,
           materialUsed: data.materialUsed,
           labourCost: new Prisma.Decimal(labour),
           materialCost: new Prisma.Decimal(material),
@@ -151,8 +157,11 @@ router.put(
 
       const dataToUpdate: any = {
         ...(b.maintenanceDate ? { maintenanceDate: new Date(b.maintenanceDate) } : {}),
+        ...(b.entryType !== undefined ? { entryType: b.entryType } : {}),
         ...(b.itemMachine !== undefined ? { itemMachine: b.itemMachine } : {}),
         ...(b.technicianName !== undefined ? { technicianName: b.technicianName || null } : {}),
+        ...(b.hoursRun !== undefined ? { hoursRun: new Prisma.Decimal(Number(b.hoursRun || 0)) } : {}),
+        ...(b.workDone !== undefined ? { workDone: b.workDone || null } : {}),
         ...(b.materialUsed !== undefined ? { materialUsed: b.materialUsed || null } : {}),
         ...(b.paymentMode ? { paymentMode: b.paymentMode } : {}),
         ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),
