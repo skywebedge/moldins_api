@@ -14,13 +14,28 @@ function toDateKey(d: Date | string | null | undefined): string {
   return dt.toISOString().slice(0, 10);
 }
 
+async function loadReferenceDateMap(): Promise<Map<string, string>> {
+  const [productions, challans, materialEntries, breakages] = await Promise.all([
+    prisma.dailyProduction.findMany({ where: { deletedAt: null }, select: { id: true, productionDate: true } }),
+    prisma.deliveryChallan.findMany({ where: { deletedAt: null }, select: { id: true, date: true } }),
+    prisma.materialEntry.findMany({ where: { deletedAt: null }, select: { id: true, entryDate: true } }),
+    prisma.mouldBreakage.findMany({ where: { deletedAt: null }, select: { id: true, breakageDate: true } }),
+  ]);
+  const map = new Map<string, string>();
+  productions.forEach((p) => map.set(`PRODUCTION:${p.id}`, toDateKey(p.productionDate)));
+  challans.forEach((c) => map.set(`DELIVERY_CHALLAN:${c.id}`, toDateKey(c.date)));
+  materialEntries.forEach((e) => map.set(`MATERIAL_ENTRY:${e.id}`, toDateKey(e.entryDate)));
+  breakages.forEach((b) => map.set(`MOULD_BREAKAGE:${b.id}`, toDateKey(b.breakageDate)));
+  return map;
+}
+
 // GET /api/stock-forecast/register - Complete Stock Register with Opening, Inward/Produced, Outward/Dispatched, and Closing Stock
 router.get('/register', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
   try {
     const fromDate = typeof req.query.fromDate === 'string' && req.query.fromDate.trim() ? req.query.fromDate.trim().slice(0, 10) : '';
     const toDate = typeof req.query.toDate === 'string' && req.query.toDate.trim() ? req.query.toDate.trim().slice(0, 10) : '';
 
-    const [products, rawMaterials, movements, productions, challans, materialEntries, breakages] = await Promise.all([
+    const [products, rawMaterials, movements, refDateMap] = await Promise.all([
       prisma.product.findMany({
         where: { deletedAt: null },
         orderBy: { name: 'asc' },
@@ -42,29 +57,8 @@ router.get('/register', requireAuth, requirePermission('canAccessFactory'), asyn
           createdAt: true,
         },
       }),
-      prisma.dailyProduction.findMany({
-        where: { deletedAt: null },
-        select: { id: true, productionDate: true },
-      }),
-      prisma.deliveryChallan.findMany({
-        where: { deletedAt: null },
-        select: { id: true, date: true },
-      }),
-      prisma.materialEntry.findMany({
-        where: { deletedAt: null },
-        select: { id: true, entryDate: true },
-      }),
-      prisma.mouldBreakage.findMany({
-        where: { deletedAt: null },
-        select: { id: true, breakageDate: true },
-      }),
+      loadReferenceDateMap(),
     ]);
-
-    const refDateMap = new Map<string, string>();
-    productions.forEach((p) => refDateMap.set(`PRODUCTION:${p.id}`, toDateKey(p.productionDate)));
-    challans.forEach((c) => refDateMap.set(`DELIVERY_CHALLAN:${c.id}`, toDateKey(c.date)));
-    materialEntries.forEach((e) => refDateMap.set(`MATERIAL_ENTRY:${e.id}`, toDateKey(e.entryDate)));
-    breakages.forEach((b) => refDateMap.set(`MOULD_BREAKAGE:${b.id}`, toDateKey(b.breakageDate)));
 
     type Accumulator = {
       opening: number;
@@ -197,7 +191,7 @@ router.get('/register', requireAuth, requirePermission('canAccessFactory'), asyn
 // POST /api/stock-forecast/opening - Set/update opening stock balance for a finished product or raw material
 router.post('/opening', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
   try {
-    const { itemType, itemId, openingStock } = req.body || {};
+    const { itemType, itemId, openingStock, fromDate } = req.body || {};
     const validType =
       itemType === StockItemType.FINISHED_PRODUCT || itemType === StockItemType.RAW_MATERIAL
         ? itemType
@@ -211,6 +205,9 @@ router.post('/opening', requireAuth, requirePermission('canAccessFactory'), asyn
       return res.status(400).json({ success: false, message: 'Opening stock must be 0 or a positive number.' });
     }
 
+    const periodStart = typeof fromDate === 'string' && fromDate.trim() ? fromDate.trim().slice(0, 10) : '';
+    const refDateMap = periodStart ? await loadReferenceDateMap() : null;
+
     const updatedStock = await prisma.$transaction(async (tx) => {
       let unit = 'nos';
       if (validType === StockItemType.FINISHED_PRODUCT) {
@@ -223,6 +220,28 @@ router.post('/opening', requireAuth, requirePermission('canAccessFactory'), asyn
         unit = rm.unit || 'KG';
       }
 
+      let priorNonOpening = 0;
+      if (periodStart && refDateMap) {
+        const itemMovs = await tx.stockMovement.findMany({
+          where: {
+            itemType: validType,
+            itemId,
+            deletedAt: null,
+            NOT: { referenceType: 'OPENING_STOCK' },
+          },
+          select: { quantity: true, referenceType: true, referenceId: true, createdAt: true },
+        });
+        for (const m of itemMovs) {
+          const rKey = m.referenceType && m.referenceId ? `${m.referenceType}:${m.referenceId}` : '';
+          const mDate = (rKey && refDateMap.get(rKey)) || toDateKey(m.createdAt);
+          if (mDate && mDate < periodStart) {
+            priorNonOpening += Number(m.quantity) || 0;
+          }
+        }
+      }
+
+      const baseOpeningToStore = Math.round((qtyNum - priorNonOpening + Number.EPSILON) * 100) / 100;
+
       await tx.stockMovement.deleteMany({
         where: {
           itemType: validType,
@@ -232,17 +251,17 @@ router.post('/opening', requireAuth, requirePermission('canAccessFactory'), asyn
         },
       });
 
-      if (qtyNum !== 0) {
+      if (baseOpeningToStore !== 0) {
         await tx.stockMovement.create({
           data: {
             itemType: validType,
             itemId,
             movementType: StockMovementType.ADJUSTMENT,
-            quantity: new Prisma.Decimal(qtyNum),
+            quantity: new Prisma.Decimal(baseOpeningToStore),
             unit,
             referenceType: 'OPENING_STOCK',
             referenceId: itemId,
-            notes: `Opening stock set to ${qtyNum} ${unit}`,
+            notes: `Opening stock set to ${qtyNum} ${unit}${periodStart ? ` (period from ${periodStart})` : ''}`,
             createdBy: (req as any).user?.name || 'Factory Manager',
             createdAt: new Date('2000-01-01T00:00:00.000Z'),
           },
