@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
-import { UserRole } from '@prisma/client';
+import { UserRole, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requireRole, invalidateUserAuthCache } from '../middleware/auth';
 import { ROLE_LABELS } from '../config/permissions';
@@ -24,13 +24,13 @@ const createUserSchema = z.object({
 });
 
 const updateUserSchema = z.object({
-  email: z.string().email('Sahi email darj karein').optional().or(z.literal('')),
-  phone: z.string().min(10).max(15).optional().or(z.literal('')),
-  name: z.string().min(2).optional(),
-  password: z.string().min(6, 'Password kam se kam 6 aksharo ka hona chahiye').optional(),
+  email: z.union([z.string().email('Sahi email darj karein'), z.literal(''), z.null()]).optional(),
+  phone: z.union([z.string().min(10, 'Mobile number kam se kam 10 anko ka hona chahiye').max(15), z.literal(''), z.null()]).optional(),
+  name: z.string().min(2, 'Naam kam se kam 2 aksharo ka hona chahiye').optional(),
+  password: z.union([z.string().min(6, 'Password kam se kam 6 aksharo ka hona chahiye'), z.literal('')]).optional(),
   role: z.nativeEnum(UserRole).optional(),
   isActive: z.boolean().optional(),
-  assignedSiteIds: z.array(z.string()).optional(),
+  assignedSiteIds: z.array(z.string()).nullable().optional(),
 });
 
 // GET /api/users - List all users
@@ -256,12 +256,25 @@ const updateUserHandler = async (req: Request, res: Response) => {
       });
     }
 
-    const updateData: any = {};
-    if (parseResult.data.name !== undefined) updateData.name = parseResult.data.name.trim();
-    if (parseResult.data.password) {
-      updateData.passwordHash = await bcrypt.hash(parseResult.data.password, 10);
+    const updateData: Prisma.UserUpdateInput = {};
+    if (id === req.user?.id && parseResult.data.isActive === false) {
+      return res.status(400).json({
+        success: false,
+        message: 'Aap apna swayam ka account suspend nahi kar sakte (Cannot disable own account).',
+      });
     }
-    if (parseResult.data.phone !== undefined) {
+    if (id === req.user?.id && parseResult.data.role && parseResult.data.role !== UserRole.OWNER) {
+      return res.status(400).json({
+        success: false,
+        message: 'Aap apna swayam ka Owner role nahi hata sakte (Cannot demote own account).',
+      });
+    }
+
+    if (parseResult.data.name !== undefined) updateData.name = parseResult.data.name.trim();
+    if (parseResult.data.password && parseResult.data.password.trim()) {
+      updateData.password = await bcrypt.hash(parseResult.data.password.trim(), 12);
+    }
+    if (parseResult.data.phone !== undefined && parseResult.data.phone !== null && parseResult.data.phone.trim()) {
       const cleanPhone = parseResult.data.phone.trim();
       const dupPhone = await prisma.user.findFirst({ where: { phone: cleanPhone, id: { not: id } } });
       if (dupPhone) {
@@ -294,9 +307,8 @@ const updateUserHandler = async (req: Request, res: Response) => {
     if (parseResult.data.role !== undefined) updateData.role = parseResult.data.role;
     if (parseResult.data.isActive !== undefined) updateData.isActive = parseResult.data.isActive;
     if (parseResult.data.assignedSiteIds !== undefined) {
-      updateData.assignedSiteIds = parseResult.data.assignedSiteIds.length > 0
-        ? parseResult.data.assignedSiteIds
-        : undefined;
+      const siteIds = Array.isArray(parseResult.data.assignedSiteIds) ? parseResult.data.assignedSiteIds : [];
+      updateData.assignedSiteIds = siteIds.length > 0 ? siteIds : Prisma.DbNull;
     }
 
     const updatedUser = await prisma.user.update({
@@ -390,6 +402,7 @@ router.post('/:id/reset-password', async (req: Request, res: Response) => {
       where: { id },
       data: { password: hashedPassword },
     });
+    invalidateUserAuthCache(id);
 
     // Create AuditLog
     await prisma.auditLog.create({

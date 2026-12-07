@@ -25,13 +25,13 @@ const createUserSchema = zod_1.z.object({
     assignedSiteIds: zod_1.z.array(zod_1.z.string()).optional(),
 });
 const updateUserSchema = zod_1.z.object({
-    email: zod_1.z.string().email('Sahi email darj karein').optional().or(zod_1.z.literal('')),
-    phone: zod_1.z.string().min(10).max(15).optional().or(zod_1.z.literal('')),
-    name: zod_1.z.string().min(2).optional(),
-    password: zod_1.z.string().min(6, 'Password kam se kam 6 aksharo ka hona chahiye').optional(),
+    email: zod_1.z.union([zod_1.z.string().email('Sahi email darj karein'), zod_1.z.literal(''), zod_1.z.null()]).optional(),
+    phone: zod_1.z.union([zod_1.z.string().min(10, 'Mobile number kam se kam 10 anko ka hona chahiye').max(15), zod_1.z.literal(''), zod_1.z.null()]).optional(),
+    name: zod_1.z.string().min(2, 'Naam kam se kam 2 aksharo ka hona chahiye').optional(),
+    password: zod_1.z.union([zod_1.z.string().min(6, 'Password kam se kam 6 aksharo ka hona chahiye'), zod_1.z.literal('')]).optional(),
     role: zod_1.z.nativeEnum(client_1.UserRole).optional(),
     isActive: zod_1.z.boolean().optional(),
-    assignedSiteIds: zod_1.z.array(zod_1.z.string()).optional(),
+    assignedSiteIds: zod_1.z.array(zod_1.z.string()).nullable().optional(),
 });
 // GET /api/users - List all users
 router.get('/', async (_req, res) => {
@@ -235,12 +235,24 @@ const updateUserHandler = async (req, res) => {
             });
         }
         const updateData = {};
+        if (id === req.user?.id && parseResult.data.isActive === false) {
+            return res.status(400).json({
+                success: false,
+                message: 'Aap apna swayam ka account suspend nahi kar sakte (Cannot disable own account).',
+            });
+        }
+        if (id === req.user?.id && parseResult.data.role && parseResult.data.role !== client_1.UserRole.OWNER) {
+            return res.status(400).json({
+                success: false,
+                message: 'Aap apna swayam ka Owner role nahi hata sakte (Cannot demote own account).',
+            });
+        }
         if (parseResult.data.name !== undefined)
             updateData.name = parseResult.data.name.trim();
-        if (parseResult.data.password) {
-            updateData.passwordHash = await bcryptjs_1.default.hash(parseResult.data.password, 10);
+        if (parseResult.data.password && parseResult.data.password.trim()) {
+            updateData.password = await bcryptjs_1.default.hash(parseResult.data.password.trim(), 12);
         }
-        if (parseResult.data.phone !== undefined) {
+        if (parseResult.data.phone !== undefined && parseResult.data.phone !== null && parseResult.data.phone.trim()) {
             const cleanPhone = parseResult.data.phone.trim();
             const dupPhone = await prisma_1.default.user.findFirst({ where: { phone: cleanPhone, id: { not: id } } });
             if (dupPhone) {
@@ -275,9 +287,8 @@ const updateUserHandler = async (req, res) => {
         if (parseResult.data.isActive !== undefined)
             updateData.isActive = parseResult.data.isActive;
         if (parseResult.data.assignedSiteIds !== undefined) {
-            updateData.assignedSiteIds = parseResult.data.assignedSiteIds.length > 0
-                ? parseResult.data.assignedSiteIds
-                : undefined;
+            const siteIds = Array.isArray(parseResult.data.assignedSiteIds) ? parseResult.data.assignedSiteIds : [];
+            updateData.assignedSiteIds = siteIds.length > 0 ? siteIds : client_1.Prisma.DbNull;
         }
         const updatedUser = await prisma_1.default.user.update({
             where: { id },
@@ -362,6 +373,7 @@ router.post('/:id/reset-password', async (req, res) => {
             where: { id },
             data: { password: hashedPassword },
         });
+        (0, auth_1.invalidateUserAuthCache)(id);
         // Create AuditLog
         await prisma_1.default.auditLog.create({
             data: {
