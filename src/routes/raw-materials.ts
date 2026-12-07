@@ -1,11 +1,12 @@
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
-import { UserRole, MaterialUnit, AuditAction, Prisma } from '@prisma/client';
+import { UserRole, MaterialUnit, AuditAction, StockItemType, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission, requireRole } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { archiveUniqueValue, isForeignKeyError } from '../utils/deleteHelper';
 import { logAuditNonBlocking } from '../utils/auditHelper';
+import { getOpeningStockBalance, setOpeningStockMovement } from '../utils/openingStockHelper';
 
 const router = express.Router();
 
@@ -17,6 +18,7 @@ const rawMaterialSchema = z.object({
     errorMap: () => ({ message: 'मान्य Unit chunein (KG, CFT, NOS, GRAM, TONNE, LITRE)' }),
   }),
   minStock: z.union([z.number(), z.string()]).default(0),
+  openingStock: z.union([z.number(), z.string()]).optional().nullable(),
   avgPurchaseRate: z.union([z.number(), z.string()]).optional().nullable(),
   imageUrl: z.string().optional().nullable(),
 });
@@ -346,7 +348,9 @@ router.get('/:id', requireAuth, requirePermission('canAccessFactory'), async (re
       return res.status(404).json({ success: false, message: 'Raw material nahi mila' });
     }
 
-    return res.json({ success: true, data: material });
+    const openingStock = await getOpeningStockBalance(StockItemType.RAW_MATERIAL, material.id);
+
+    return res.json({ success: true, data: { ...material, openingStock } });
   } catch (error: any) {
     console.error('Error fetching raw material:', error);
     return res.status(500).json({ success: false, message: 'Material load nahi ho paya' });
@@ -369,22 +373,41 @@ router.post(
         });
       }
 
-      const { name, nameHindi, categoryId, unit, minStock, avgPurchaseRate, imageUrl } = parsed.data;
+      const { name, nameHindi, categoryId, unit, minStock, openingStock, avgPurchaseRate, imageUrl } = parsed.data;
+      const openingNum = Math.max(0, Number(openingStock) || 0);
 
-      const material = await prisma.rawMaterial.create({
-        data: {
-          name,
-          nameHindi: nameHindi || null,
-          categoryId,
-          unit,
-          minStock: new Prisma.Decimal(minStock || 0),
-          avgPurchaseRate: avgPurchaseRate ? new Prisma.Decimal(avgPurchaseRate) : new Prisma.Decimal(0),
-          imageUrl: imageUrl || null,
-          createdBy: req.user?.id,
-        },
-        include: {
-          category: true,
-        },
+      const material = await prisma.$transaction(async (tx) => {
+        const created = await tx.rawMaterial.create({
+          data: {
+            name,
+            nameHindi: nameHindi || null,
+            categoryId,
+            unit,
+            minStock: new Prisma.Decimal(minStock || 0),
+            avgPurchaseRate: avgPurchaseRate ? new Prisma.Decimal(avgPurchaseRate) : new Prisma.Decimal(0),
+            imageUrl: imageUrl || null,
+            createdBy: req.user?.id,
+          },
+          include: {
+            category: true,
+          },
+        });
+
+        if (openingNum > 0) {
+          await setOpeningStockMovement(tx, {
+            itemType: StockItemType.RAW_MATERIAL,
+            itemId: created.id,
+            openingQty: openingNum,
+            unit: created.unit,
+            createdBy: req.user?.name,
+          });
+          return tx.rawMaterial.findUniqueOrThrow({
+            where: { id: created.id },
+            include: { category: true },
+          });
+        }
+
+        return created;
       });
 
       await logAuditNonBlocking({
@@ -434,26 +457,47 @@ router.put(
         });
       }
 
-      const { name, nameHindi, categoryId, unit, minStock, avgPurchaseRate, imageUrl } = parsed.data;
+      const { name, nameHindi, categoryId, unit, minStock, openingStock, avgPurchaseRate, imageUrl } = parsed.data;
+      const shouldUpdateOpening =
+        openingStock !== undefined && openingStock !== null && openingStock !== '' && Number.isFinite(Number(openingStock));
+      const openingNum = shouldUpdateOpening ? Math.max(0, Number(openingStock)) : undefined;
 
-      const updated = await prisma.rawMaterial.update({
-        where: { id: req.params.id },
-        data: {
-          ...(name !== undefined ? { name } : {}),
-          ...(nameHindi !== undefined ? { nameHindi: nameHindi || null } : {}),
-          ...(categoryId !== undefined ? { categoryId } : {}),
-          ...(unit !== undefined ? { unit } : {}),
-          ...(minStock !== undefined && minStock !== '' && !isNaN(Number(minStock))
-            ? { minStock: new Prisma.Decimal(Number(minStock) || 0) }
-            : {}),
-          ...(avgPurchaseRate !== undefined && avgPurchaseRate !== '' && !isNaN(Number(avgPurchaseRate))
-            ? { avgPurchaseRate: new Prisma.Decimal(Number(avgPurchaseRate) || 0) }
-            : {}),
-          ...(imageUrl !== undefined ? { imageUrl: imageUrl || null } : {}),
-        } as Prisma.RawMaterialUncheckedUpdateInput,
-        include: {
-          category: true,
-        },
+      const updated = await prisma.$transaction(async (tx) => {
+        const saved = await tx.rawMaterial.update({
+          where: { id: req.params.id },
+          data: {
+            ...(name !== undefined ? { name } : {}),
+            ...(nameHindi !== undefined ? { nameHindi: nameHindi || null } : {}),
+            ...(categoryId !== undefined ? { categoryId } : {}),
+            ...(unit !== undefined ? { unit } : {}),
+            ...(minStock !== undefined && minStock !== '' && !isNaN(Number(minStock))
+              ? { minStock: new Prisma.Decimal(Number(minStock) || 0) }
+              : {}),
+            ...(avgPurchaseRate !== undefined && avgPurchaseRate !== '' && !isNaN(Number(avgPurchaseRate))
+              ? { avgPurchaseRate: new Prisma.Decimal(Number(avgPurchaseRate) || 0) }
+              : {}),
+            ...(imageUrl !== undefined ? { imageUrl: imageUrl || null } : {}),
+          } as Prisma.RawMaterialUncheckedUpdateInput,
+          include: {
+            category: true,
+          },
+        });
+
+        if (openingNum !== undefined) {
+          await setOpeningStockMovement(tx, {
+            itemType: StockItemType.RAW_MATERIAL,
+            itemId: saved.id,
+            openingQty: openingNum,
+            unit: saved.unit,
+            createdBy: req.user?.name,
+          });
+          return tx.rawMaterial.findUniqueOrThrow({
+            where: { id: saved.id },
+            include: { category: true },
+          });
+        }
+
+        return saved;
       });
 
       await logAuditNonBlocking({

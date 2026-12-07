@@ -1,6 +1,6 @@
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
-import { UserRole, ConcreteGrade, AuditAction, StockMovementType, StockItemType, Prisma } from '@prisma/client';
+import { UserRole, ConcreteGrade, AuditAction, StockItemType, Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission, requireRole } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
@@ -9,7 +9,7 @@ import { invalidateFactoryDashboardCache } from './factory-dashboard';
 import { invalidateCapacityKpisCache } from './production-capacity';
 import { archiveUniqueValue, isForeignKeyError } from '../utils/deleteHelper';
 import { logAuditNonBlocking } from '../utils/auditHelper';
-import { syncProductStock } from './daily-production';
+import { getOpeningStockBalance, setOpeningStockMovement } from '../utils/openingStockHelper';
 
 const router = express.Router();
 
@@ -38,7 +38,7 @@ const productSchema = z.object({
   unit: z.string().default('nos'),
   sellingPrice: z.union([z.number(), z.string()]).default(0),
   minStock: z.union([z.number(), z.string()]).default(0),
-  openingStock: z.union([z.number(), z.string()]).optional().nullable().default(0),
+  openingStock: z.union([z.number(), z.string()]).optional().nullable(),
   weightKg: z.union([z.number(), z.string()]).optional().nullable(),
   isFactoryProduct: z.boolean().default(false),
   imageUrl: z.string().optional().nullable(),
@@ -124,13 +124,17 @@ router.get('/:id', requireAuth, requirePermission('canAccessFactory'), async (re
       return res.status(404).json({ success: false, message: 'Product not found.' });
     }
 
-    const gradeMap = await getLatestProductionGradeMap([product.id]);
+    const [gradeMap, openingStock] = await Promise.all([
+      getLatestProductionGradeMap([product.id]),
+      getOpeningStockBalance(StockItemType.FINISHED_PRODUCT, product.id),
+    ]);
     const effectiveGrade = gradeMap.get(product.id) || product.grade;
 
     return res.json({
       success: true,
       data: {
         ...product,
+        openingStock,
         grade: effectiveGrade,
         recipes: product.recipes.map((r) => ({
           ...r,
@@ -224,21 +228,13 @@ router.post(
         });
 
         if (openingNum > 0) {
-          await tx.stockMovement.create({
-            data: {
-              itemType: StockItemType.FINISHED_PRODUCT,
-              itemId: created.id,
-              movementType: StockMovementType.ADJUSTMENT,
-              quantity: new Prisma.Decimal(openingNum),
-              unit: created.unit || 'nos',
-              referenceType: 'OPENING_STOCK',
-              referenceId: created.id,
-              notes: `Initial opening stock (${openingNum} ${created.unit || 'nos'})`,
-              createdBy: req.user?.name || 'Factory Manager',
-              createdAt: new Date('2000-01-01T00:00:00.000Z'),
-            },
+          await setOpeningStockMovement(tx, {
+            itemType: StockItemType.FINISHED_PRODUCT,
+            itemId: created.id,
+            openingQty: openingNum,
+            unit: created.unit || 'nos',
+            createdBy: req.user?.name,
           });
-          await syncProductStock(tx, created.id);
         }
 
         return tx.product.findUniqueOrThrow({ where: { id: created.id } });
@@ -315,6 +311,7 @@ router.put(
         unit,
         sellingPrice,
         minStock,
+        openingStock,
         weightKg,
         isFactoryProduct,
         imageUrl,
@@ -339,27 +336,46 @@ router.put(
         }
       }
 
-      const updated = await prisma.product.update({
-        where: { id: req.params.id },
-        data: {
-          ...(name !== undefined ? { name } : {}),
-          ...(cleanCode !== undefined ? { code: cleanCode } : {}),
-          ...(type !== undefined ? { type } : {}),
-          ...(designName !== undefined ? { designName: designName || null } : {}),
-          ...(colour !== undefined ? { colour: colour || null } : {}),
-          ...(size !== undefined ? { size } : {}),
-          ...(length !== undefined ? { length: toDecimalOrNull(length) } : {}),
-          ...(width !== undefined ? { width: toDecimalOrNull(width) } : {}),
-          ...(height !== undefined ? { height: toDecimalOrNull(height) } : {}),
-          ...(thickness !== undefined ? { thickness: toDecimalOrNull(thickness) } : {}),
-          ...(grade !== undefined ? { grade } : {}),
-          ...(unit !== undefined ? { unit } : {}),
-          ...(sellingPrice !== undefined ? { sellingPrice: toDecimalOrZero(sellingPrice) } : {}),
-          ...(minStock !== undefined ? { minStock: toDecimalOrZero(minStock) } : {}),
-          ...(weightKg !== undefined ? { weightKg: toDecimalOrZero(weightKg) } : {}),
-          ...(isFactoryProduct !== undefined ? { isFactoryProduct: Boolean(isFactoryProduct) } : {}),
-          ...(imageUrl !== undefined ? { imageUrl: imageUrl || null } : {}),
-        },
+      const shouldUpdateOpening =
+        openingStock !== undefined && openingStock !== null && openingStock !== '' && Number.isFinite(Number(openingStock));
+      const openingNum = shouldUpdateOpening ? Math.max(0, Number(openingStock)) : undefined;
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const saved = await tx.product.update({
+          where: { id: req.params.id },
+          data: {
+            ...(name !== undefined ? { name } : {}),
+            ...(cleanCode !== undefined ? { code: cleanCode } : {}),
+            ...(type !== undefined ? { type } : {}),
+            ...(designName !== undefined ? { designName: designName || null } : {}),
+            ...(colour !== undefined ? { colour: colour || null } : {}),
+            ...(size !== undefined ? { size } : {}),
+            ...(length !== undefined ? { length: toDecimalOrNull(length) } : {}),
+            ...(width !== undefined ? { width: toDecimalOrNull(width) } : {}),
+            ...(height !== undefined ? { height: toDecimalOrNull(height) } : {}),
+            ...(thickness !== undefined ? { thickness: toDecimalOrNull(thickness) } : {}),
+            ...(grade !== undefined ? { grade } : {}),
+            ...(unit !== undefined ? { unit } : {}),
+            ...(sellingPrice !== undefined ? { sellingPrice: toDecimalOrZero(sellingPrice) } : {}),
+            ...(minStock !== undefined ? { minStock: toDecimalOrZero(minStock) } : {}),
+            ...(weightKg !== undefined ? { weightKg: toDecimalOrZero(weightKg) } : {}),
+            ...(isFactoryProduct !== undefined ? { isFactoryProduct: Boolean(isFactoryProduct) } : {}),
+            ...(imageUrl !== undefined ? { imageUrl: imageUrl || null } : {}),
+          },
+        });
+
+        if (openingNum !== undefined) {
+          await setOpeningStockMovement(tx, {
+            itemType: StockItemType.FINISHED_PRODUCT,
+            itemId: saved.id,
+            openingQty: openingNum,
+            unit: saved.unit || 'nos',
+            createdBy: req.user?.name,
+          });
+          return tx.product.findUniqueOrThrow({ where: { id: saved.id } });
+        }
+
+        return saved;
       });
 
       await logAuditNonBlocking({
