@@ -17,6 +17,16 @@ const MISSING_COLUMN_PATCHES = [
     { table: 'products', column: 'imageUrl', definition: 'VARCHAR(191) NULL' },
     // Recipe variants column
     { table: 'recipes', column: 'variants', definition: 'JSON NULL' },
+    // ItemIssue stock link & photo column
+    { table: 'item_issues', column: 'consumableId', definition: 'VARCHAR(191) NULL' },
+    { table: 'item_issues', column: 'photoUrl', definition: 'TEXT NULL' },
+    // FactoryMaintenance logbook columns
+    { table: 'factory_maintenance', column: 'entryType', definition: "VARCHAR(50) NOT NULL DEFAULT 'MAINTENANCE'" },
+    { table: 'factory_maintenance', column: 'hoursRun', definition: 'DECIMAL(8, 2) NOT NULL DEFAULT 0.00' },
+    { table: 'factory_maintenance', column: 'workDone', definition: 'TEXT NULL' },
+    // DeliveryChallan GST columns
+    { table: 'delivery_challans', column: 'gstRate', definition: 'DECIMAL(5, 2) NOT NULL DEFAULT 0.00' },
+    { table: 'delivery_challans', column: 'gstAmount', definition: 'DECIMAL(12, 2) NOT NULL DEFAULT 0.00' },
     // Staff KYC & bank columns
     { table: 'staff', column: 'aadharNumber', definition: 'VARCHAR(191) NULL' },
     { table: 'staff', column: 'aadharPhotoUrl', definition: 'VARCHAR(191) NULL' },
@@ -188,20 +198,30 @@ async function ensureSchema() {
         let appliedPatches = 0;
         for (const stmt of NEW_TABLE_STATEMENTS) {
             if (!existingTables.has(stmt.table.toLowerCase())) {
-                await db_1.default.query(stmt.sql);
-                existingTables.add(stmt.table.toLowerCase());
-                appliedPatches++;
-                console.log(`[SchemaSync] Created missing table: ${stmt.table}`);
+                try {
+                    await db_1.default.query(stmt.sql);
+                    existingTables.add(stmt.table.toLowerCase());
+                    appliedPatches++;
+                    console.log(`[SchemaSync] Created missing table: ${stmt.table}`);
+                }
+                catch (stmtErr) {
+                    console.error(`[SchemaSync] Error creating table ${stmt.table}:`, stmtErr?.message || stmtErr);
+                }
             }
         }
         for (const patch of MISSING_COLUMN_PATCHES) {
             const tableKey = patch.table.toLowerCase();
             const colKey = `${tableKey}.${patch.column.toLowerCase()}`;
             if (existingTables.has(tableKey) && !existingColumns.has(colKey)) {
-                await db_1.default.query(`ALTER TABLE \`${patch.table}\` ADD COLUMN \`${patch.column}\` ${patch.definition}`);
-                existingColumns.add(colKey);
-                appliedPatches++;
-                console.log(`[SchemaSync] Added missing column: ${patch.table}.${patch.column}`);
+                try {
+                    await db_1.default.query(`ALTER TABLE \`${patch.table}\` ADD COLUMN \`${patch.column}\` ${patch.definition}`);
+                    existingColumns.add(colKey);
+                    appliedPatches++;
+                    console.log(`[SchemaSync] Added missing column: ${patch.table}.${patch.column}`);
+                }
+                catch (patchErr) {
+                    console.error(`[SchemaSync] Error adding ${patch.table}.${patch.column}:`, patchErr?.message || patchErr);
+                }
             }
         }
         if (appliedPatches > 0) {

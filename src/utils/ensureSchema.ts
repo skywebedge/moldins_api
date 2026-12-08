@@ -223,10 +223,14 @@ export async function ensureSchema(): Promise<void> {
 
     for (const stmt of NEW_TABLE_STATEMENTS) {
       if (!existingTables.has(stmt.table.toLowerCase())) {
-        await pool.query(stmt.sql);
-        existingTables.add(stmt.table.toLowerCase());
-        appliedPatches++;
-        console.log(`[SchemaSync] Created missing table: ${stmt.table}`);
+        try {
+          await pool.query(stmt.sql);
+          existingTables.add(stmt.table.toLowerCase());
+          appliedPatches++;
+          console.log(`[SchemaSync] Created missing table: ${stmt.table}`);
+        } catch (stmtErr: any) {
+          console.error(`[SchemaSync] Error creating table ${stmt.table}:`, stmtErr?.message || stmtErr);
+        }
       }
     }
 
@@ -234,12 +238,16 @@ export async function ensureSchema(): Promise<void> {
       const tableKey = patch.table.toLowerCase();
       const colKey = `${tableKey}.${patch.column.toLowerCase()}`;
       if (existingTables.has(tableKey) && !existingColumns.has(colKey)) {
-        await pool.query(
-          `ALTER TABLE \`${patch.table}\` ADD COLUMN \`${patch.column}\` ${patch.definition}`
-        );
-        existingColumns.add(colKey);
-        appliedPatches++;
-        console.log(`[SchemaSync] Added missing column: ${patch.table}.${patch.column}`);
+        try {
+          await pool.query(
+            `ALTER TABLE \`${patch.table}\` ADD COLUMN \`${patch.column}\` ${patch.definition}`
+          );
+          existingColumns.add(colKey);
+          appliedPatches++;
+          console.log(`[SchemaSync] Added missing column: ${patch.table}.${patch.column}`);
+        } catch (patchErr: any) {
+          console.error(`[SchemaSync] Error adding ${patch.table}.${patch.column}:`, patchErr?.message || patchErr);
+        }
       }
     }
 

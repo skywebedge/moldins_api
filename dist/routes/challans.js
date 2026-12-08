@@ -44,6 +44,7 @@ const deliveryChallanSchema = zod_1.z.object({
     loadingCharges: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     transportCharges: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     unloadingCharges: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
+    gstRate: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     photoUrl: zod_1.z.string().optional().nullable(),
     isGpsMissing: zod_1.z.boolean().default(false),
     latitude: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
@@ -252,17 +253,22 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageCha
                 amount,
             };
         });
-        // 3. Process Freight Charges & Total Amount
-        // Total = Items Amount + Truck Rent + Loading + Transport + Unloading
+        // 3. Process Freight Charges, GST & Total Amount
+        // Total = Items Amount + Logistics (Truck Rent + Loading + Transport + Unloading) + GST
         const truckRent = new client_1.Prisma.Decimal(data.truckRent || 0);
         const loadingCharges = new client_1.Prisma.Decimal(data.loadingCharges || 0);
         const transportCharges = new client_1.Prisma.Decimal(data.transportCharges || 0);
         const unloadingCharges = new client_1.Prisma.Decimal(data.unloadingCharges || 0);
-        const totalAmount = itemsAmount
+        const gstRate = new client_1.Prisma.Decimal(data.gstRate || 0);
+        const taxableAmount = itemsAmount
             .add(truckRent)
             .add(loadingCharges)
             .add(transportCharges)
             .add(unloadingCharges);
+        const gstAmount = gstRate.gt(0)
+            ? taxableAmount.mul(gstRate).div(100)
+            : new client_1.Prisma.Decimal(0);
+        const totalAmount = taxableAmount.add(gstAmount);
         const challanNo = data.challanNo || (await generateChallanNumber());
         if (data.challanNo) {
             const dupChallan = await prisma_1.default.deliveryChallan.findUnique({ where: { challanNo } });
@@ -296,6 +302,8 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageCha
                     loadingCharges,
                     transportCharges,
                     unloadingCharges,
+                    gstRate,
+                    gstAmount,
                     itemsAmount,
                     totalAmount,
                     photoUrl: data.photoUrl,
@@ -451,6 +459,8 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageC
                 ...(b.loadingCharges !== undefined ? { loadingCharges: new client_1.Prisma.Decimal(Number(b.loadingCharges) || 0) } : {}),
                 ...(b.transportCharges !== undefined ? { transportCharges: new client_1.Prisma.Decimal(Number(b.transportCharges) || 0) } : {}),
                 ...(b.unloadingCharges !== undefined ? { unloadingCharges: new client_1.Prisma.Decimal(Number(b.unloadingCharges) || 0) } : {}),
+                ...(b.gstRate !== undefined ? { gstRate: new client_1.Prisma.Decimal(Number(b.gstRate) || 0) } : {}),
+                ...(b.gstAmount !== undefined ? { gstAmount: new client_1.Prisma.Decimal(Number(b.gstAmount) || 0) } : {}),
                 ...(b.itemsAmount !== undefined ? { itemsAmount: new client_1.Prisma.Decimal(Number(b.itemsAmount) || 0) } : {}),
                 ...(b.totalAmount !== undefined ? { totalAmount: new client_1.Prisma.Decimal(Number(b.totalAmount) || 0) } : {}),
                 ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),

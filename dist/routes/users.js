@@ -33,24 +33,77 @@ const updateUserSchema = zod_1.z.object({
     isActive: zod_1.z.boolean().optional(),
     assignedSiteIds: zod_1.z.array(zod_1.z.string()).nullable().optional(),
 });
-// GET /api/users - List all users
+// GET /api/users - List all users (synced with HR Attendance Staff)
 router.get('/', async (_req, res) => {
     try {
-        const users = await prisma_1.default.user.findMany({
-            where: { deletedAt: null },
-            select: {
-                id: true,
-                phone: true,
-                name: true,
-                email: true,
-                role: true,
-                isActive: true,
-                assignedSiteIds: true,
-                createdAt: true,
-                updatedAt: true,
-            },
-            orderBy: { createdAt: 'desc' },
-        });
+        const [existingUsers, activeStaff] = await Promise.all([
+            prisma_1.default.user.findMany({
+                where: { deletedAt: null },
+                select: {
+                    id: true,
+                    phone: true,
+                    name: true,
+                    email: true,
+                    role: true,
+                    isActive: true,
+                    assignedSiteIds: true,
+                    createdAt: true,
+                    updatedAt: true,
+                },
+                orderBy: { createdAt: 'desc' },
+            }),
+            prisma_1.default.staff.findMany({
+                where: { deletedAt: null, isActive: true },
+                select: { id: true, name: true, phone: true, role: true },
+            }),
+        ]);
+        const userPhones = new Set(existingUsers.map((u) => (u.phone || '').trim()).filter(Boolean));
+        const userNames = new Set(existingUsers.map((u) => u.name.trim().toLowerCase()));
+        let syncedNew = false;
+        for (const s of activeStaff) {
+            const sPhone = (s.phone || '').trim();
+            const sName = s.name.trim().toLowerCase();
+            if ((sPhone && userPhones.has(sPhone)) || userNames.has(sName))
+                continue;
+            const phoneKey = sPhone || `staff_${s.id.slice(-8)}`;
+            if (userPhones.has(phoneKey))
+                continue;
+            try {
+                await prisma_1.default.user.create({
+                    data: {
+                        phone: phoneKey,
+                        name: s.name.trim(),
+                        password: '$2a$12$disabledplaceholderhash000000000000000000000000000000',
+                        role: 'STORE_KEEPER',
+                        isActive: false,
+                        createdBy: 'Attendance Sync',
+                    },
+                });
+                userPhones.add(phoneKey);
+                userNames.add(sName);
+                syncedNew = true;
+            }
+            catch {
+                // Ignore unique conflict
+            }
+        }
+        const users = syncedNew
+            ? await prisma_1.default.user.findMany({
+                where: { deletedAt: null },
+                select: {
+                    id: true,
+                    phone: true,
+                    name: true,
+                    email: true,
+                    role: true,
+                    isActive: true,
+                    assignedSiteIds: true,
+                    createdAt: true,
+                    updatedAt: true,
+                },
+                orderBy: { createdAt: 'desc' },
+            })
+            : existingUsers;
         const enrichedUsers = users.map((u) => ({
             ...u,
             roleLabel: permissions_1.ROLE_LABELS[u.role] || { hi: u.role, en: u.role },
@@ -176,6 +229,35 @@ router.post('/', async (req, res) => {
                 createdAt: true,
             },
         });
+        // Sync to HR Attendance Staff roster
+        try {
+            const existingStaff = await prisma_1.default.staff.findFirst({
+                where: {
+                    deletedAt: null,
+                    OR: [
+                        { phone: newUser.phone },
+                        { name: newUser.name },
+                    ],
+                },
+            });
+            if (!existingStaff) {
+                await prisma_1.default.staff.create({
+                    data: {
+                        name: newUser.name,
+                        phone: newUser.phone,
+                        role: newUser.role || 'Staff',
+                        salaryType: 'MONTHLY',
+                        dailyRate: 0,
+                        monthlySalary: 0,
+                        isActive: true,
+                        createdBy: req.user?.name || 'Staff Access Sync',
+                    },
+                });
+            }
+        }
+        catch (syncErr) {
+            console.warn('User->Staff sync warning:', syncErr);
+        }
         // Create AuditLog
         await prisma_1.default.auditLog.create({
             data: {

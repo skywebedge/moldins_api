@@ -12,10 +12,12 @@ const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const itemIssueSchema = zod_1.z.object({
     item: zod_1.z.string().min(1, 'सामान / टूल का नाम आवश्यक है'),
+    consumableId: zod_1.z.string().optional().nullable(),
     issuedTo: zod_1.z.string().min(1, 'प्राप्तकर्ता व्यक्ति का नाम आवश्यक है'),
     issueDate: zod_1.z.string().optional(),
     returnDate: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
+    photoUrl: zod_1.z.string().optional().nullable(),
 });
 // GET /api/item-issues - List paginated issued items with overdue alert flag
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
@@ -76,11 +78,13 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
         const record = await prisma_1.default.itemIssue.create({
             data: {
                 item: data.item,
+                consumableId: data.consumableId || null,
                 issuedTo: data.issuedTo,
                 issueDate: data.issueDate ? new Date(data.issueDate) : new Date(),
                 returnDate: data.returnDate ? new Date(data.returnDate) : null,
                 status: client_1.IssueStatus.ISSUED,
                 remarks: data.remarks,
+                photoUrl: data.photoUrl || null,
                 createdBy: req.user?.name,
             },
         });
@@ -129,10 +133,12 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
             where: { id },
             data: {
                 ...(resolvedItem !== undefined ? { item: String(resolvedItem).trim() } : {}),
+                ...(b.consumableId !== undefined ? { consumableId: b.consumableId || null } : {}),
                 ...(b.issuedTo !== undefined ? { issuedTo: String(b.issuedTo).trim() } : {}),
                 ...(b.returnDate !== undefined ? { returnDate: b.returnDate ? new Date(b.returnDate) : null } : {}),
                 ...(b.status !== undefined ? { status: b.status } : {}),
                 ...(resolvedRemarks !== undefined ? { remarks: resolvedRemarks } : {}),
+                ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),
             },
         });
         return res.json({

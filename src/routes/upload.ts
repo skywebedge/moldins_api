@@ -22,7 +22,7 @@ const DANGEROUS_EXTENSIONS = new Set([
 // Allowed extension map with human category
 const ALLOWED_EXTENSIONS = new Set([
   // Images
-  'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg',
+  'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'svg', 'heic', 'heif', 'jfif',
   // Documents
   'pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'txt', 'rtf',
   // Archives
@@ -30,6 +30,18 @@ const ALLOWED_EXTENSIONS = new Set([
   // Video
   'mp4', 'mov', 'avi', 'webm', 'mkv', 'm4v'
 ]);
+
+function inferExtFromMime(mimeType?: string): string {
+  const mt = String(mimeType || '').toLowerCase();
+  if (mt.includes('jpeg') || mt.includes('jpg')) return 'jpg';
+  if (mt.includes('png')) return 'png';
+  if (mt.includes('webp')) return 'webp';
+  if (mt.includes('gif')) return 'gif';
+  if (mt.includes('heic')) return 'heic';
+  if (mt.includes('heif')) return 'heif';
+  if (mt.includes('pdf')) return 'pdf';
+  return '';
+}
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -40,13 +52,13 @@ const storage = multer.diskStorage({
   },
   filename: (_req, file, cb) => {
     const rawExt = path.extname(file.originalname).toLowerCase().replace('.', '');
-    const cleanExt = rawExt || 'bin';
+    const cleanExt = rawExt || inferExtFromMime(file.mimetype) || 'bin';
     const timestamp = Date.now();
     const random = Math.round(Math.random() * 1e9);
     // Sanitize base name
-    const sanitizedBase = path.basename(file.originalname, `.${rawExt}`)
+    const sanitizedBase = path.basename(file.originalname || 'upload', rawExt ? `.${rawExt}` : '')
       .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .slice(0, 30);
+      .slice(0, 30) || 'upload';
     cb(null, `${timestamp}-${random}-${sanitizedBase}.${cleanExt}`);
   },
 });
@@ -57,12 +69,13 @@ const upload = multer({
     fileSize: 100 * 1024 * 1024, // 100MB maximum limit
   },
   fileFilter: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase().replace('.', '');
+    const rawExt = path.extname(file.originalname).toLowerCase().replace('.', '');
+    const ext = rawExt || inferExtFromMime(file.mimetype);
     if (DANGEROUS_EXTENSIONS.has(ext)) {
       return cb(new Error(`Security Alert: Executable or script files (.${ext}) are not permitted.`));
     }
     if (!ALLOWED_EXTENSIONS.has(ext)) {
-      return cb(new Error(`Unsupported file type (.${ext}). Allowed: Images, PDF, Excel, Word, ZIP, and Videos.`));
+      return cb(new Error(`Unsupported file type (.${ext || 'unknown'}). Allowed: Images, PDF, Excel, Word, ZIP, and Videos.`));
     }
     cb(null, true);
   },
@@ -187,6 +200,80 @@ router.post('/', requireAuth, (req: Request, res: Response) => {
       });
     }
   });
+});
+
+// POST /api/upload/base64 - JSON base64 fallback for proxies/WAFs that strip multipart bodies
+router.post('/base64', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { fileName, mimeType, base64 } = req.body || {};
+    if (!base64 || typeof base64 !== 'string') {
+      return res.status(400).json({
+        success: false,
+        error: 'No image data provided.',
+      });
+    }
+
+    const match = base64.match(/^data:([^;]+);base64,(.+)$/);
+    const detectedMime = match?.[1] || mimeType || 'image/jpeg';
+    const rawBase64 = match?.[2] || base64;
+    const buffer = Buffer.from(rawBase64, 'base64');
+
+    if (!buffer.length) {
+      return res.status(400).json({ success: false, error: 'Invalid empty image payload.' });
+    }
+    if (buffer.length > 15 * 1024 * 1024) {
+      return res.status(400).json({ success: false, error: 'Image exceeds 15 MB limit.' });
+    }
+
+    const rawExt = path.extname(String(fileName || '')).toLowerCase().replace('.', '');
+    const ext = rawExt || inferExtFromMime(detectedMime) || 'jpg';
+    if (DANGEROUS_EXTENSIONS.has(ext) || !ALLOWED_EXTENSIONS.has(ext)) {
+      return res.status(400).json({ success: false, error: `Unsupported file type (.${ext}).` });
+    }
+
+    if (!fs.existsSync(uploadsDir)) {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+    }
+
+    const sanitizedBase =
+      path
+        .basename(String(fileName || 'photo'), rawExt ? `.${rawExt}` : '')
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 30) || 'photo';
+    const finalName = `${Date.now()}-${Math.round(Math.random() * 1e9)}-${sanitizedBase}.${ext}`;
+    fs.writeFileSync(path.join(uploadsDir, finalName), buffer);
+
+    const fileUrl = `/uploads/${finalName}`;
+    const primary = {
+      url: fileUrl,
+      filename: finalName,
+      originalName: fileName || finalName,
+      size: buffer.length,
+      mimeType: detectedMime,
+      ext,
+    };
+
+    return res.json({
+      success: true,
+      message: 'Upload completed successfully',
+      url: primary.url,
+      filename: primary.filename,
+      originalName: primary.originalName,
+      size: primary.size,
+      data: {
+        ...primary,
+        fileUrl: primary.url,
+      },
+      files: [primary],
+      count: 1,
+    });
+  } catch (err: any) {
+    console.error('Base64 upload error:', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Image upload failed. Please retry.',
+    });
+  }
 });
 
 export default router;

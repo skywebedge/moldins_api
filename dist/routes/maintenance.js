@@ -12,8 +12,11 @@ const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
 const maintenanceSchema = zod_1.z.object({
     maintenanceDate: zod_1.z.string().optional(),
+    entryType: zod_1.z.enum(['MAINTENANCE', 'LOGBOOK']).default('MAINTENANCE'),
     itemMachine: zod_1.z.string().min(1, 'मशीन / उपकरण का नाम आवश्यक है'),
-    technicianName: zod_1.z.string().min(1, 'मिस्त्री / तकनीशियन का नाम आवश्यक है'),
+    technicianName: zod_1.z.string().default('Operator'),
+    hoursRun: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
+    workDone: zod_1.z.string().optional().nullable(),
     materialUsed: zod_1.z.string().optional().nullable(),
     labourCost: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     materialCost: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
@@ -80,8 +83,11 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
         const record = await prisma_1.default.factoryMaintenance.create({
             data: {
                 maintenanceDate: data.maintenanceDate ? new Date(data.maintenanceDate) : new Date(),
+                entryType: data.entryType || 'MAINTENANCE',
                 itemMachine: data.itemMachine,
-                technicianName: data.technicianName,
+                technicianName: data.technicianName || 'Operator',
+                hoursRun: new client_1.Prisma.Decimal(Number(data.hoursRun || 0)),
+                workDone: data.workDone || null,
                 materialUsed: data.materialUsed,
                 labourCost: new client_1.Prisma.Decimal(labour),
                 materialCost: new client_1.Prisma.Decimal(material),
@@ -127,8 +133,11 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
         const mat = b.materialCost !== undefined ? Number(b.materialCost) : undefined;
         const dataToUpdate = {
             ...(b.maintenanceDate ? { maintenanceDate: new Date(b.maintenanceDate) } : {}),
+            ...(b.entryType !== undefined ? { entryType: b.entryType } : {}),
             ...(b.itemMachine !== undefined ? { itemMachine: b.itemMachine } : {}),
             ...(b.technicianName !== undefined ? { technicianName: b.technicianName || null } : {}),
+            ...(b.hoursRun !== undefined ? { hoursRun: new client_1.Prisma.Decimal(Number(b.hoursRun || 0)) } : {}),
+            ...(b.workDone !== undefined ? { workDone: b.workDone || null } : {}),
             ...(b.materialUsed !== undefined ? { materialUsed: b.materialUsed || null } : {}),
             ...(b.paymentMode ? { paymentMode: b.paymentMode } : {}),
             ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),
