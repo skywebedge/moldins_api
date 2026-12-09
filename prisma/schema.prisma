@@ -128,6 +128,7 @@ model User {
   role            UserRole     @default(STORE_KEEPER)
   isActive        Boolean      @default(true)
   assignedSiteIds Json?        // Array of site IDs for SITE_SUPERVISOR
+  allowedTabs     Json?        // Custom per-user allowed sidebar/route tabs
 
   createdBy       String?
   createdAt       DateTime     @default(now())

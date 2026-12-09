@@ -11,7 +11,82 @@ export interface AuthUser {
   email: string | null;
   role: UserRole;
   assignedSiteIds: string[];
+  allowedTabs: string[] | null;
   permissions: RolePermissions;
+}
+
+export function resolveEffectivePermissions(
+  role: UserRole,
+  allowedTabs: string[] | null
+): RolePermissions {
+  const base = { ...ROLE_PERMISSIONS[role] };
+  if (role === UserRole.OWNER || !allowedTabs || allowedTabs.length === 0) {
+    return base;
+  }
+
+  const has = (paths: string[]) => allowedTabs.some((t) => paths.includes(t));
+  const hasAnyFactory = allowedTabs.some((t) => t.startsWith('/factory'));
+  const hasAnySite = allowedTabs.some((t) => t.startsWith('/site'));
+
+  return {
+    ...base,
+    canAccessFactory: base.canAccessFactory || hasAnyFactory,
+    canAccessSite: base.canAccessSite || hasAnySite,
+    canManageProduction:
+      base.canManageProduction ||
+      has([
+        '/factory/products',
+        '/factory/recipes',
+        '/factory/production',
+        '/factory/breakage-electricity',
+        '/factory/attendance',
+        '/factory/rentals',
+        '/factory/maintenance',
+        '/factory/sub-contractors',
+        '/factory/expenses',
+      ]),
+    canManageStock:
+      base.canManageStock ||
+      has([
+        '/factory/products',
+        '/factory/raw-materials',
+        '/factory/material-entry',
+        '/factory/low-stock',
+        '/factory/stock',
+        '/factory/item-issues',
+      ]),
+    canManageSales:
+      base.canManageSales ||
+      has([
+        '/factory/quotations',
+        '/factory/orders',
+        '/factory/gst-billing',
+        '/factory/purchase-bills',
+        '/factory/party-summary',
+        '/factory/payments',
+      ]),
+    canManageChallan: base.canManageChallan || has(['/factory/challan']),
+    canManagePayments:
+      base.canManagePayments ||
+      has([
+        '/factory/payments',
+        '/factory/gst-billing',
+        '/factory/purchase-bills',
+        '/factory/rentals',
+        '/factory/sub-contractors',
+        '/factory/expenses',
+        '/site/payments',
+        '/site/rentals',
+      ]),
+    canManageSiteEntry: base.canManageSiteEntry || hasAnySite,
+    canViewMoneyControl:
+      base.canViewMoneyControl || has(['/factory/money-control', '/site/money-control']),
+    canViewReports:
+      base.canViewReports ||
+      has(['/factory/reports', '/site/reports', '/factory/party-summary']),
+    canManageUsers: base.canManageUsers || has(['/settings/users', '/settings']),
+    canEditRecipe: base.canEditRecipe || has(['/factory/recipes']),
+  };
 }
 
 declare global {
@@ -87,6 +162,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
         role: true,
         isActive: true,
         assignedSiteIds: true,
+        allowedTabs: true,
         deletedAt: true,
       },
     });
@@ -103,6 +179,10 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     const assignedSites: string[] = Array.isArray(user.assignedSiteIds)
       ? (user.assignedSiteIds as string[])
       : [];
+    const allowedTabs: string[] | null =
+      Array.isArray(user.allowedTabs) && user.allowedTabs.length > 0
+        ? (user.allowedTabs as string[])
+        : null;
 
     const authUser: AuthUser = {
       id: user.id,
@@ -111,7 +191,8 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       email: user.email,
       role: user.role,
       assignedSiteIds: assignedSites,
-      permissions: ROLE_PERMISSIONS[user.role],
+      allowedTabs,
+      permissions: resolveEffectivePermissions(user.role, allowedTabs),
     };
 
     // Cache the verified user in memory

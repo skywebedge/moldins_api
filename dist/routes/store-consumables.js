@@ -12,7 +12,7 @@ const router = (0, express_1.Router)();
 const consumableSchema = zod_1.z.object({
     name: zod_1.z.string().min(1),
     nameHindi: zod_1.z.string().optional().nullable(),
-    category: zod_1.z.enum(['SAFETY_PPE', 'STORE_TOOLS', 'CONSUMABLES']).default('CONSUMABLES'),
+    category: zod_1.z.string().trim().min(1).default('CONSUMABLES'),
     unit: zod_1.z.string().default('Nos'),
     totalInward: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).transform((v) => Number(v)).default(0),
     totalIssued: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).transform((v) => Number(v)).default(0),

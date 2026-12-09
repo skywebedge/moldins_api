@@ -4,7 +4,7 @@ import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import rateLimit from 'express-rate-limit';
 import prisma from '../prisma';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, resolveEffectivePermissions } from '../middleware/auth';
 import { ROLE_PERMISSIONS } from '../config/permissions';
 import { otpStore } from '../services/otpStore';
 import { sendPasswordResetOtpEmail } from '../services/mail';
@@ -101,6 +101,7 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
         password: true,
         isActive: true,
         assignedSiteIds: true,
+        allowedTabs: true,
       },
     });
 
@@ -183,6 +184,10 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
     const assignedSites: string[] = Array.isArray(user.assignedSiteIds)
       ? (user.assignedSiteIds as string[])
       : [];
+    const allowedTabs: string[] | null =
+      Array.isArray(user.allowedTabs) && user.allowedTabs.length > 0
+        ? (user.allowedTabs as string[])
+        : null;
 
     return res.json({
       success: true,
@@ -195,7 +200,8 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
         email: user.email,
         role: user.role,
         assignedSiteIds: assignedSites,
-        permissions: ROLE_PERMISSIONS[user.role],
+        allowedTabs,
+        permissions: resolveEffectivePermissions(user.role, allowedTabs),
       },
     });
   } catch (error: any) {

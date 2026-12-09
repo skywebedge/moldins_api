@@ -10,7 +10,6 @@ const zod_1 = require("zod");
 const express_rate_limit_1 = __importDefault(require("express-rate-limit"));
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
-const permissions_1 = require("../config/permissions");
 const otpStore_1 = require("../services/otpStore");
 const mail_1 = require("../services/mail");
 const router = (0, express_1.Router)();
@@ -94,6 +93,7 @@ router.post('/login', loginLimiter, async (req, res) => {
                 password: true,
                 isActive: true,
                 assignedSiteIds: true,
+                allowedTabs: true,
             },
         });
         if (!user) {
@@ -164,6 +164,9 @@ router.post('/login', loginLimiter, async (req, res) => {
         const assignedSites = Array.isArray(user.assignedSiteIds)
             ? user.assignedSiteIds
             : [];
+        const allowedTabs = Array.isArray(user.allowedTabs) && user.allowedTabs.length > 0
+            ? user.allowedTabs
+            : null;
         return res.json({
             success: true,
             message: 'Login successful',
@@ -175,7 +178,8 @@ router.post('/login', loginLimiter, async (req, res) => {
                 email: user.email,
                 role: user.role,
                 assignedSiteIds: assignedSites,
-                permissions: permissions_1.ROLE_PERMISSIONS[user.role],
+                allowedTabs,
+                permissions: (0, auth_1.resolveEffectivePermissions)(user.role, allowedTabs),
             },
         });
     }

@@ -21,6 +21,7 @@ const createUserSchema = z.object({
   password: z.string().min(6, 'Password kam se kam 6 aksharo ka hona chahiye'),
   role: z.nativeEnum(UserRole),
   assignedSiteIds: z.array(z.string()).optional(),
+  allowedTabs: z.array(z.string()).nullable().optional(),
 });
 
 const updateUserSchema = z.object({
@@ -31,6 +32,7 @@ const updateUserSchema = z.object({
   role: z.nativeEnum(UserRole).optional(),
   isActive: z.boolean().optional(),
   assignedSiteIds: z.array(z.string()).nullable().optional(),
+  allowedTabs: z.array(z.string()).nullable().optional(),
 });
 
 // GET /api/users - List all users (synced with HR Attendance Staff)
@@ -47,6 +49,7 @@ router.get('/', async (_req: Request, res: Response) => {
           role: true,
           isActive: true,
           assignedSiteIds: true,
+          allowedTabs: true,
           createdAt: true,
           updatedAt: true,
         },
@@ -98,6 +101,7 @@ router.get('/', async (_req: Request, res: Response) => {
             role: true,
             isActive: true,
             assignedSiteIds: true,
+            allowedTabs: true,
             createdAt: true,
             updatedAt: true,
           },
@@ -138,6 +142,7 @@ router.get('/:id', async (req: Request, res: Response) => {
         role: true,
         isActive: true,
         assignedSiteIds: true,
+        allowedTabs: true,
         createdAt: true,
         updatedAt: true,
       },
@@ -180,7 +185,7 @@ router.post('/', async (req: Request, res: Response) => {
       });
     }
 
-    const { phone, name, email, password, role, assignedSiteIds } = parseResult.data;
+    const { phone, name, email, password, role, assignedSiteIds, allowedTabs } = parseResult.data;
     const cleanEmail = email.trim().toLowerCase();
     const cleanPhone = phone && phone.trim()
       ? phone.trim()
@@ -226,6 +231,7 @@ router.post('/', async (req: Request, res: Response) => {
         password: hashedPassword,
         role,
         assignedSiteIds: assignedSiteIds && assignedSiteIds.length > 0 ? assignedSiteIds : undefined,
+        allowedTabs: allowedTabs && allowedTabs.length > 0 ? allowedTabs : undefined,
         createdBy: req.user?.id,
       },
       select: {
@@ -236,6 +242,7 @@ router.post('/', async (req: Request, res: Response) => {
         role: true,
         isActive: true,
         assignedSiteIds: true,
+        allowedTabs: true,
         createdAt: true,
       },
     });
@@ -392,6 +399,10 @@ const updateUserHandler = async (req: Request, res: Response) => {
       const siteIds = Array.isArray(parseResult.data.assignedSiteIds) ? parseResult.data.assignedSiteIds : [];
       updateData.assignedSiteIds = siteIds.length > 0 ? siteIds : Prisma.DbNull;
     }
+    if (parseResult.data.allowedTabs !== undefined) {
+      const tabs = Array.isArray(parseResult.data.allowedTabs) ? parseResult.data.allowedTabs : [];
+      updateData.allowedTabs = tabs.length > 0 ? tabs : Prisma.DbNull;
+    }
 
     const updatedUser = await prisma.user.update({
       where: { id },
@@ -404,6 +415,7 @@ const updateUserHandler = async (req: Request, res: Response) => {
         role: true,
         isActive: true,
         assignedSiteIds: true,
+        allowedTabs: true,
         updatedAt: true,
       },
     });

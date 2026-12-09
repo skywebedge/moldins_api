@@ -9,7 +9,7 @@ const router = Router();
 const consumableSchema = z.object({
   name: z.string().min(1),
   nameHindi: z.string().optional().nullable(),
-  category: z.enum(['SAFETY_PPE', 'STORE_TOOLS', 'CONSUMABLES']).default('CONSUMABLES'),
+  category: z.string().trim().min(1).default('CONSUMABLES'),
   unit: z.string().default('Nos'),
   totalInward: z.union([z.number(), z.string()]).transform((v) => Number(v)).default(0),
   totalIssued: z.union([z.number(), z.string()]).transform((v) => Number(v)).default(0),

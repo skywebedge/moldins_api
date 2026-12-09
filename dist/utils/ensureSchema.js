@@ -6,6 +6,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ensureSchema = ensureSchema;
 const db_1 = __importDefault(require("../db"));
 const MISSING_COLUMN_PATCHES = [
+    // User custom tab permissions column
+    { table: 'users', column: 'allowedTabs', definition: 'JSON NULL' },
     // Party KYC columns
     { table: 'parties', column: 'aadharNumber', definition: 'VARCHAR(191) NULL' },
     { table: 'parties', column: 'aadharPhotoUrl', definition: 'VARCHAR(191) NULL' },
