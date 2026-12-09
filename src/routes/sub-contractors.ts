@@ -68,13 +68,97 @@ router.get(
         prisma.subContractorLedger.count({ where }),
       ]);
 
+      // Also include Daily Production contractor labour entries so Sub-Contractor Ledger stays linked
+      const [contractorParties, dailyProductions] = await Promise.all([
+        prisma.party.findMany({
+          where: { deletedAt: null, type: PartyType.SUB_CONTRACTOR },
+          select: { id: true, name: true, nameHindi: true, phone: true },
+        }),
+        prisma.dailyProduction.findMany({
+          where: {
+            deletedAt: null,
+            subContractLabour: { not: null },
+            ...(startDate || endDate
+              ? {
+                  productionDate: {
+                    ...(startDate ? { gte: new Date(String(startDate)) } : {}),
+                    ...(endDate ? { lte: new Date(String(endDate)) } : {}),
+                  },
+                }
+              : {}),
+          },
+          include: {
+            product: { select: { name: true } },
+          },
+          orderBy: { productionDate: 'desc' },
+          take: 200,
+        }),
+      ]);
+
+      const autoProductionEntries: any[] = [];
+      for (const prod of dailyProductions) {
+        const labourName = (prod.subContractLabour || '').trim();
+        if (!labourName || Number(prod.labourAmount || 0) <= 0) continue;
+
+        const matchedParty = contractorParties.find(
+          (c) => c.name.trim().toLowerCase() === labourName.toLowerCase()
+        );
+        const resolvedId = matchedParty?.id || `name:${labourName.toLowerCase()}`;
+
+        if (subContractorId && resolvedId !== String(subContractorId)) continue;
+        if (
+          search &&
+          !labourName.toLowerCase().includes(String(search).toLowerCase()) &&
+          !(prod.product?.name || '').toLowerCase().includes(String(search).toLowerCase())
+        ) {
+          continue;
+        }
+
+        // Avoid duplicating if a manual ledger entry already exists for same contractor, date & amount
+        const prodDateStr = new Date(prod.productionDate).toISOString().split('T')[0];
+        const prodAmt = Number(prod.labourAmount || 0);
+        const alreadyLogged = entries.some(
+          (e) =>
+            (e.subContractorId === resolvedId ||
+              (e.subContractor?.name || '').trim().toLowerCase() === labourName.toLowerCase()) &&
+            new Date(e.date).toISOString().split('T')[0] === prodDateStr &&
+            Math.abs(Number(e.workAmount) - prodAmt) < 0.01
+        );
+        if (alreadyLogged) continue;
+
+        autoProductionEntries.push({
+          id: `prod_${prod.id}`,
+          subContractorId: resolvedId,
+          subContractor: matchedParty || {
+            id: resolvedId,
+            name: labourName,
+            nameHindi: null,
+            phone: '',
+          },
+          date: prod.productionDate,
+          itemWork: `${prod.product?.name || 'Production'} (${prod.grade})`,
+          quantity: prod.piecesProduced,
+          rate: prod.perUnitPrice,
+          workAmount: prod.labourAmount,
+          paidAmount: 0,
+          balanceAmount: prod.labourAmount,
+          paymentMode: PaymentMode.CREDIT,
+          remarks: 'Auto-linked from Daily Production',
+          isProductionAuto: true,
+        });
+      }
+
+      const combinedEntries = [...entries, ...autoProductionEntries].sort(
+        (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+      );
+
       // Calculate summary totals per sub-contractor
       const summaryByContractor: Record<
         string,
         { name: string; totalWork: number; totalPaid: number; balance: number }
       > = {};
 
-      for (const e of entries) {
+      for (const e of combinedEntries) {
         const id = e.subContractorId;
         const name = e.subContractor?.name || 'Unknown';
         if (!summaryByContractor[id]) {
@@ -87,10 +171,10 @@ router.get(
 
       return res.json({
         success: true,
-        data: entries,
+        data: combinedEntries,
         summary: Object.values(summaryByContractor),
-        total,
-        pagination: buildPaginationMeta(page, limit, total),
+        total: total + autoProductionEntries.length,
+        pagination: buildPaginationMeta(page, limit, total + autoProductionEntries.length),
       });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });

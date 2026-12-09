@@ -393,6 +393,7 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                             unit: true,
                             sellingPrice: true,
                             currentStock: true,
+                            weightKg: true,
                         },
                     },
                 },

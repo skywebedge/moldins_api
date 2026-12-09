@@ -25,6 +25,9 @@ const MISSING_COLUMN_PATCHES: ColumnPatch[] = [
   { table: 'item_issues', column: 'consumableId', definition: 'VARCHAR(191) NULL' },
   { table: 'item_issues', column: 'photoUrl', definition: 'TEXT NULL' },
 
+  // PaymentTransaction receipt photo column
+  { table: 'payment_transactions', column: 'photoUrl', definition: 'TEXT NULL' },
+
   // FactoryMaintenance logbook columns
   { table: 'factory_maintenance', column: 'entryType', definition: "VARCHAR(50) NOT NULL DEFAULT 'MAINTENANCE'" },
   { table: 'factory_maintenance', column: 'hoursRun', definition: 'DECIMAL(8, 2) NOT NULL DEFAULT 0.00' },

@@ -431,6 +431,7 @@ router.get(
                 unit: true,
                 sellingPrice: true,
                 currentStock: true,
+                weightKg: true,
               },
             },
           },

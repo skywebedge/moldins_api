@@ -1563,6 +1563,7 @@ model PaymentTransaction {
   rateExFactory    Decimal?  @db.Decimal(12, 2)
   transportCharges Decimal?  @db.Decimal(12, 2)
   gstAmount        Decimal?  @db.Decimal(12, 2)
+  photoUrl         String?   @db.Text
   remarks          String?   @db.Text
   status           String    @default("COMPLETED")
 

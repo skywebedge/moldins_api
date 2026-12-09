@@ -22,8 +22,367 @@ const paymentSchema = zod_1.z.object({
     rateExFactory: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
     transportCharges: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
     gstAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
+    photoUrl: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
     status: zod_1.z.string().default('COMPLETED'),
+});
+// GET /api/payments/ledgers - Unified Khata (Account-wise Running Ledger) for all parties & accounts
+router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
+    try {
+        const { fromDate, toDate } = req.query;
+        const startIso = fromDate ? String(fromDate).slice(0, 10) : '';
+        const endIso = toDate ? String(toDate).slice(0, 10) : '';
+        const [parties, challans, materialEntries, subContractors, purchaseBills, paymentTx] = await Promise.all([
+            prisma_1.default.party.findMany({ where: { deletedAt: null }, orderBy: { name: 'asc' } }),
+            prisma_1.default.deliveryChallan.findMany({
+                where: { deletedAt: null },
+                include: {
+                    party: { select: { id: true, name: true, nameHindi: true, type: true, phone: true, address: true, gstin: true } },
+                    vehicles: true,
+                    items: { include: { product: { select: { id: true, name: true, unit: true } } } },
+                },
+                orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+            }),
+            prisma_1.default.materialEntry.findMany({
+                where: { deletedAt: null, entryType: 'INWARD', supplierId: { not: null } },
+                include: {
+                    supplier: { select: { id: true, name: true, nameHindi: true, type: true, phone: true, address: true, gstin: true } },
+                    rawMaterial: { select: { id: true, name: true, unit: true } },
+                },
+                orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }],
+            }),
+            prisma_1.default.subContractorLedger.findMany({
+                where: { deletedAt: null },
+                include: {
+                    subContractor: { select: { id: true, name: true, nameHindi: true, type: true, phone: true, address: true, gstin: true } },
+                },
+                orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+            }),
+            prisma_1.default.purchaseBill.findMany({
+                where: { deletedAt: null },
+                orderBy: [{ billDate: 'asc' }, { createdAt: 'asc' }],
+            }),
+            prisma_1.default.paymentTransaction.findMany({
+                where: { deletedAt: null },
+                orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+            }),
+        ]);
+        const accountMap = new Map();
+        const partyById = new Map();
+        const partyKeyByName = new Map();
+        const getOrCreateAccount = (info) => {
+            const cleanName = String(info.name || 'Unknown Account').trim() || 'Unknown Account';
+            const normName = cleanName.toLowerCase();
+            const existingKey = (info.partyId && partyById.get(info.partyId)) ||
+                partyKeyByName.get(normName);
+            if (existingKey && accountMap.has(existingKey)) {
+                return accountMap.get(existingKey);
+            }
+            const key = info.partyId ? `party:${info.partyId}` : `name:${normName}`;
+            if (info.partyId)
+                partyById.set(info.partyId, key);
+            partyKeyByName.set(normName, key);
+            const acc = {
+                key,
+                partyId: info.partyId || undefined,
+                partyName: cleanName,
+                nameHindi: info.nameHindi || null,
+                partyType: info.partyType || 'OTHER',
+                phone: info.phone || null,
+                address: info.address || null,
+                gstin: info.gstin || null,
+                totalDebit: 0,
+                totalCredit: 0,
+                closingBalance: 0,
+                drCr: 'Dr',
+                lastDate: '',
+                entries: [],
+            };
+            accountMap.set(key, acc);
+            return acc;
+        };
+        // Seed party master
+        for (const p of parties) {
+            getOrCreateAccount({
+                partyId: p.id,
+                name: p.name,
+                nameHindi: p.nameHindi,
+                partyType: p.type,
+                phone: p.phone,
+                address: p.address,
+                gstin: p.gstin,
+            });
+        }
+        // 1. Delivery Challans (Goods, Freight/Loading, GST, Cash Receipt)
+        for (const c of challans) {
+            const acc = getOrCreateAccount({
+                partyId: c.partyId,
+                name: c.party?.name || 'Client',
+                nameHindi: c.party?.nameHindi,
+                partyType: c.party?.type || 'CLIENT',
+                phone: c.party?.phone,
+                address: c.party?.address,
+                gstin: c.party?.gstin,
+            });
+            const dateStr = c.date.toISOString().split('T')[0];
+            const ts = c.createdAt.toISOString();
+            const vehicleNo = c.vehicles?.map((v) => v.vehicleNumber).filter(Boolean).join(', ') || '';
+            if (c.items && c.items.length > 0) {
+                c.items.forEach((it, idx) => {
+                    const amt = Number(it.amount || 0);
+                    if (amt <= 0)
+                        return;
+                    acc.entries.push({
+                        id: `${c.id}-item-${idx}`,
+                        date: dateStr,
+                        sortKey: `${dateStr}T01-${ts}-${idx}`,
+                        particulars: `Ch. #${c.challanNo}${vehicleNo ? ` • ${vehicleNo}` : ''} • ${it.product?.name || 'Goods'}`,
+                        subText: c.paymentMode ? `Mode: ${c.paymentMode}` : undefined,
+                        rateQty: `${Number(it.pieces || 0).toLocaleString('en-IN')} × ₹${Number(it.rate || 0)}`,
+                        refNo: c.challanNo,
+                        source: 'CHALLAN',
+                        debit: amt,
+                        credit: 0,
+                        balance: 0,
+                        drCr: 'Dr',
+                    });
+                });
+            }
+            else if (Number(c.itemsAmount || 0) > 0) {
+                acc.entries.push({
+                    id: `${c.id}-goods`,
+                    date: dateStr,
+                    sortKey: `${dateStr}T01-${ts}`,
+                    particulars: `Ch. #${c.challanNo}${vehicleNo ? ` • ${vehicleNo}` : ''} • Goods Dispatched`,
+                    refNo: c.challanNo,
+                    source: 'CHALLAN',
+                    debit: Number(c.itemsAmount),
+                    credit: 0,
+                    balance: 0,
+                    drCr: 'Dr',
+                });
+            }
+            const logistics = Number(c.truckRent || 0) +
+                Number(c.loadingCharges || 0) +
+                Number(c.transportCharges || 0) +
+                Number(c.unloadingCharges || 0);
+            if (logistics > 0) {
+                acc.entries.push({
+                    id: `${c.id}-logistics`,
+                    date: dateStr,
+                    sortKey: `${dateStr}T02-${ts}`,
+                    particulars: `ट्रैक्टर भाड़ा / लोडिंग / अनलोडिंग (Ch. #${c.challanNo})`,
+                    refNo: c.challanNo,
+                    source: 'CHALLAN',
+                    debit: logistics,
+                    credit: 0,
+                    balance: 0,
+                    drCr: 'Dr',
+                });
+            }
+            const gstAmt = Number(c.gstAmount || 0);
+            if (gstAmt > 0) {
+                acc.entries.push({
+                    id: `${c.id}-gst`,
+                    date: dateStr,
+                    sortKey: `${dateStr}T03-${ts}`,
+                    particulars: `GST ${Number(c.gstRate || 0)}% (Ch. #${c.challanNo})`,
+                    refNo: c.challanNo,
+                    source: 'CHALLAN',
+                    debit: gstAmt,
+                    credit: 0,
+                    balance: 0,
+                    drCr: 'Dr',
+                });
+            }
+            if (c.paymentMode === 'CASH' && Number(c.totalAmount || 0) > 0) {
+                acc.entries.push({
+                    id: `${c.id}-cash`,
+                    date: dateStr,
+                    sortKey: `${dateStr}T04-${ts}`,
+                    particulars: `Cash Received against Ch. #${c.challanNo}`,
+                    refNo: c.challanNo,
+                    source: 'CHALLAN',
+                    debit: 0,
+                    credit: Number(c.totalAmount),
+                    balance: 0,
+                    drCr: 'Cr',
+                });
+            }
+        }
+        // 2. Material Inward Entries (Supplier Credit)
+        for (const m of materialEntries) {
+            if (!m.supplier)
+                continue;
+            const amt = Number(m.amount || 0);
+            if (amt <= 0)
+                continue;
+            const acc = getOrCreateAccount({
+                partyId: m.supplier.id,
+                name: m.supplier.name,
+                nameHindi: m.supplier.nameHindi,
+                partyType: m.supplier.type || 'SUPPLIER',
+                phone: m.supplier.phone,
+                address: m.supplier.address,
+                gstin: m.supplier.gstin,
+            });
+            const dateStr = m.entryDate.toISOString().split('T')[0];
+            acc.entries.push({
+                id: `inward-${m.id}`,
+                date: dateStr,
+                sortKey: `${dateStr}T05-${m.createdAt.toISOString()}`,
+                particulars: `Inward${m.challanNo ? ` #${m.challanNo}` : ''} • ${m.rawMaterial?.name || 'Raw Material'}`,
+                subText: m.vehicleNumber ? `Vehicle: ${m.vehicleNumber}` : undefined,
+                rateQty: `${Number(m.quantity || 0)} ${m.rawMaterial?.unit || ''} × ₹${Number(m.rate || 0)}`,
+                refNo: m.challanNo || undefined,
+                source: 'INWARD',
+                debit: 0,
+                credit: amt,
+                balance: 0,
+                drCr: 'Cr',
+            });
+        }
+        // 3. Sub-Contractor Ledger
+        for (const s of subContractors) {
+            if (!s.subContractor)
+                continue;
+            const acc = getOrCreateAccount({
+                partyId: s.subContractor.id,
+                name: s.subContractor.name,
+                nameHindi: s.subContractor.nameHindi,
+                partyType: s.subContractor.type || 'SUB_CONTRACTOR',
+                phone: s.subContractor.phone,
+                address: s.subContractor.address,
+                gstin: s.subContractor.gstin,
+            });
+            const dateStr = s.date.toISOString().split('T')[0];
+            const ts = s.createdAt.toISOString();
+            const workAmt = Number(s.workAmount || 0);
+            const paidAmt = Number(s.paidAmount || 0);
+            if (workAmt > 0) {
+                acc.entries.push({
+                    id: `sub-work-${s.id}`,
+                    date: dateStr,
+                    sortKey: `${dateStr}T06-${ts}`,
+                    particulars: `Work: ${s.itemWork}`,
+                    subText: s.remarks || undefined,
+                    rateQty: `${Number(s.quantity || 0)} × ₹${Number(s.rate || 0)}`,
+                    source: 'CONTRACTOR',
+                    debit: 0,
+                    credit: workAmt,
+                    balance: 0,
+                    drCr: 'Cr',
+                });
+            }
+            if (paidAmt > 0) {
+                acc.entries.push({
+                    id: `sub-paid-${s.id}`,
+                    date: dateStr,
+                    sortKey: `${dateStr}T07-${ts}`,
+                    particulars: `Paid to Contractor (${s.paymentMode}) • ${s.itemWork}`,
+                    source: 'CONTRACTOR',
+                    debit: paidAmt,
+                    credit: 0,
+                    balance: 0,
+                    drCr: 'Dr',
+                });
+            }
+        }
+        // 4. Purchase Bills
+        for (const b of purchaseBills) {
+            const amt = Number(b.totalAmount || 0);
+            if (amt <= 0)
+                continue;
+            const acc = getOrCreateAccount({
+                partyId: b.partyId,
+                name: b.partyName,
+                partyType: 'SUPPLIER',
+            });
+            const dateStr = b.billDate.toISOString().split('T')[0];
+            acc.entries.push({
+                id: `bill-${b.id}`,
+                date: dateStr,
+                sortKey: `${dateStr}T08-${b.createdAt.toISOString()}`,
+                particulars: `Purchase Bill${b.billNumber ? ` #${b.billNumber}` : ''}`,
+                subText: b.remarks || undefined,
+                refNo: b.billNumber || undefined,
+                source: 'PURCHASE_BILL',
+                debit: 0,
+                credit: amt,
+                balance: 0,
+                drCr: 'Cr',
+            });
+        }
+        // 5. Payment Transactions (Receipts = Credit, Payments Given = Debit)
+        for (const tx of paymentTx) {
+            const amt = Number(tx.amount || 0);
+            if (amt <= 0)
+                continue;
+            const acc = getOrCreateAccount({
+                name: tx.partyName,
+                partyType: tx.category || 'PAYMENT',
+            });
+            const dateStr = tx.date.toISOString().split('T')[0];
+            const isReceipt = tx.type === 'INWARD_RECEIPT' || tx.type === 'ADVANCE_RECEIVED';
+            acc.entries.push({
+                id: `tx-${tx.id}`,
+                date: dateStr,
+                sortKey: `${dateStr}T09-${tx.createdAt.toISOString()}`,
+                particulars: `${isReceipt ? 'Payment Received' : 'Payment Paid'} (${tx.paymentMode})${tx.referenceNo ? ` • Ref: ${tx.referenceNo}` : ''}`,
+                subText: tx.remarks || tx.category.replace(/_/g, ' '),
+                refNo: tx.referenceNo || undefined,
+                source: 'PAYMENT',
+                debit: isReceipt ? 0 : amt,
+                credit: isReceipt ? amt : 0,
+                balance: 0,
+                drCr: isReceipt ? 'Cr' : 'Dr',
+            });
+        }
+        // Sort chronologically, filter by date range if provided, and compute running balance
+        const accounts = [];
+        for (const acc of accountMap.values()) {
+            if (acc.entries.length === 0)
+                continue;
+            acc.entries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+            let running = 0;
+            const filteredRows = [];
+            for (const row of acc.entries) {
+                running += row.debit - row.credit;
+                if (startIso && row.date < startIso)
+                    continue;
+                if (endIso && row.date > endIso)
+                    continue;
+                filteredRows.push({
+                    ...row,
+                    balance: Math.abs(running),
+                    drCr: running >= 0 ? 'Dr' : 'Cr',
+                });
+            }
+            if (filteredRows.length === 0)
+                continue;
+            const totalDebit = filteredRows.reduce((s, r) => s + r.debit, 0);
+            const totalCredit = filteredRows.reduce((s, r) => s + r.credit, 0);
+            const lastRow = filteredRows[filteredRows.length - 1];
+            accounts.push({
+                ...acc,
+                entries: filteredRows,
+                totalDebit,
+                totalCredit,
+                closingBalance: lastRow.balance,
+                drCr: lastRow.drCr,
+                lastDate: lastRow.date,
+            });
+        }
+        accounts.sort((a, b) => b.closingBalance - a.closingBalance || b.lastDate.localeCompare(a.lastDate));
+        return res.json({
+            success: true,
+            data: accounts,
+        });
+    }
+    catch (error) {
+        console.error('Error building party ledgers:', error);
+        return res.status(500).json({ success: false, message: error.message || 'Failed to load ledgers' });
+    }
 });
 // GET /api/payments - List paginated payment transactions + summary aggregates
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
@@ -104,6 +463,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
                 rateExFactory: d.rateExFactory !== undefined && d.rateExFactory !== null && d.rateExFactory !== '' ? Number(d.rateExFactory) : null,
                 transportCharges: d.transportCharges !== undefined && d.transportCharges !== null && d.transportCharges !== '' ? Number(d.transportCharges) : null,
                 gstAmount: d.gstAmount !== undefined && d.gstAmount !== null && d.gstAmount !== '' ? Number(d.gstAmount) : null,
+                photoUrl: d.photoUrl || null,
                 remarks: d.remarks || null,
                 status: d.status || 'COMPLETED',
                 createdBy: req.user?.id || null,
@@ -150,6 +510,7 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 rateExFactory: d.rateExFactory !== undefined && d.rateExFactory !== null && d.rateExFactory !== '' ? Number(d.rateExFactory) : null,
                 transportCharges: d.transportCharges !== undefined && d.transportCharges !== null && d.transportCharges !== '' ? Number(d.transportCharges) : null,
                 gstAmount: d.gstAmount !== undefined && d.gstAmount !== null && d.gstAmount !== '' ? Number(d.gstAmount) : null,
+                photoUrl: d.photoUrl || null,
                 remarks: d.remarks || null,
                 status: d.status || existing.status,
             },

@@ -171,7 +171,7 @@ router.get(
           paidOut,
           netPnL: outwardTotal - inwardTotal,
           currentBalance,
-          transactionCount: inwardItems.length + outwardItems.length + contractorItems.length,
+          transactionCount: inwardItems.length + outwardItems.length + contractorItems.length + partyPayments.length,
         };
       });
 
@@ -262,14 +262,17 @@ router.get(
         inwardTotal = contractorWorkTotal;
       }
 
-      const paymentTransactions = await prisma.paymentTransaction.findMany({
+      const allPaymentTransactions = await prisma.paymentTransaction.findMany({
         where: {
           deletedAt: null,
-          partyName: { equals: party.name },
           ...dateFilterDate,
         },
         orderBy: { date: 'desc' },
       });
+      const partyNorm = party.name.trim().toLowerCase();
+      const paymentTransactions = allPaymentTransactions.filter(
+        (tx) => (tx.partyName || '').trim().toLowerCase() === partyNorm
+      );
       const paymentsReceived = paymentTransactions
         .filter((tx) => tx.type === 'INWARD_RECEIPT' || tx.type === 'ADVANCE_RECEIVED')
         .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
@@ -373,6 +376,25 @@ router.get(
         });
       }
 
+      for (const tx of paymentTransactions) {
+        const d = new Date(tx.date);
+        const dateStr = d.toISOString().split('T')[0];
+        const monthStr = dateStr.slice(0, 7);
+        const amt = Number(tx.amount || 0);
+        const isReceipt = tx.type === 'INWARD_RECEIPT' || tx.type === 'ADVANCE_RECEIVED';
+        unifiedEntries.push({
+          id: tx.id,
+          date: dateStr,
+          month: monthStr,
+          type: isReceipt ? 'Payment Receipt' : 'Payment Paid',
+          refNo: tx.referenceNo || tx.paymentMode || '—',
+          description: `${tx.category.replace(/_/g, ' ')} (${tx.paymentMode})${tx.remarks ? ` — ${tx.remarks}` : ''}`,
+          amountBilled: 0,
+          amountPaid: amt,
+          balanceDue: -amt,
+        });
+      }
+
       // Sort date-wise descending
       unifiedEntries.sort((a, b) => b.date.localeCompare(a.date));
 
@@ -419,6 +441,7 @@ router.get(
           materialEntries,
           deliveryChallans,
           subContractorLedgers,
+          paymentTransactions,
           unifiedEntries,
           monthWiseEntries,
         },
