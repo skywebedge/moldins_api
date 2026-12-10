@@ -153,21 +153,28 @@ router.get(
         (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
       );
 
-      // Calculate summary totals per sub-contractor
+      // Calculate summary totals per sub-contractor (normalized so spelling/casing variants merge)
+      const normalizeContractorKey = (raw: string) =>
+        (raw || 'unknown')
+          .toLowerCase()
+          .replace(/\b(labour|labor|thekedaar|thekedar|contractor|mistri|group|company)\b/g, '')
+          .replace(/oo/g, 'u')
+          .replace(/[^a-z0-9]/g, '') || raw.trim().toLowerCase();
+
       const summaryByContractor: Record<
         string,
         { name: string; totalWork: number; totalPaid: number; balance: number }
       > = {};
 
       for (const e of combinedEntries) {
-        const id = e.subContractorId;
-        const name = e.subContractor?.name || 'Unknown';
-        if (!summaryByContractor[id]) {
-          summaryByContractor[id] = { name, totalWork: 0, totalPaid: 0, balance: 0 };
+        const rawName = (e.subContractor?.name || 'Unknown').trim();
+        const key = normalizeContractorKey(rawName);
+        if (!summaryByContractor[key]) {
+          summaryByContractor[key] = { name: rawName, totalWork: 0, totalPaid: 0, balance: 0 };
         }
-        summaryByContractor[id].totalWork += Number(e.workAmount);
-        summaryByContractor[id].totalPaid += Number(e.paidAmount);
-        summaryByContractor[id].balance += Number(e.balanceAmount);
+        summaryByContractor[key].totalWork += Number(e.workAmount);
+        summaryByContractor[key].totalPaid += Number(e.paidAmount);
+        summaryByContractor[key].balance += Number(e.balanceAmount);
       }
 
       return res.json({
