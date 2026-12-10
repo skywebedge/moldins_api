@@ -1,7 +1,7 @@
 import express, { Request, Response } from 'express';
 import crypto from 'crypto';
 import pool from '../db';
-import { requireAuth, requirePermission } from '../middleware/auth';
+import { requireAuth } from '../middleware/auth';
 
 const router = express.Router();
 
@@ -9,7 +9,6 @@ const router = express.Router();
 router.get(
   '/',
   requireAuth,
-  requirePermission('canAccessSite'),
   async (req: Request, res: Response) => {
     try {
       const { siteId, category, search } = req.query;
@@ -48,7 +47,6 @@ router.get(
 router.post(
   '/',
   requireAuth,
-  requirePermission('canAccessSite'),
   async (req: Request, res: Response) => {
     try {
       const { title, category, siteId, siteName, documentDate, fileUrls, notes } = req.body || {};
@@ -94,7 +92,6 @@ router.post(
 router.delete(
   '/:id',
   requireAuth,
-  requirePermission('canAccessSite'),
   async (req: Request, res: Response) => {
     try {
       await pool.query('UPDATE site_documents SET deletedAt = NOW() WHERE id = ?', [req.params.id]);

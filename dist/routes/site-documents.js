@@ -9,7 +9,7 @@ const db_1 = __importDefault(require("../db"));
 const auth_1 = require("../middleware/auth");
 const router = express_1.default.Router();
 // GET /api/site-documents - List all non-deleted site documents
-router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
+router.get('/', auth_1.requireAuth, async (req, res) => {
     try {
         const { siteId, category, search } = req.query;
         const conditions = ['deletedAt IS NULL'];
@@ -40,7 +40,7 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite
     }
 });
 // POST /api/site-documents - Save a new site document record
-router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
+router.post('/', auth_1.requireAuth, async (req, res) => {
     try {
         const { title, category, siteId, siteName, documentDate, fileUrls, notes } = req.body || {};
         if (!title || !String(title).trim()) {
@@ -71,7 +71,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSit
     }
 });
 // DELETE /api/site-documents/:id - Soft delete a site document
-router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessSite'), async (req, res) => {
+router.delete('/:id', auth_1.requireAuth, async (req, res) => {
     try {
         await db_1.default.query('UPDATE site_documents SET deletedAt = NOW() WHERE id = ?', [req.params.id]);
         return res.json({ success: true, message: 'Document deleted' });
