@@ -141,12 +141,36 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             .replace(/\b(labour|labor|thekedaar|thekedar|contractor|mistri|group|company)\b/g, '')
             .replace(/oo/g, 'u')
             .replace(/[^a-z0-9]/g, '') || raw.trim().toLowerCase();
+        const formatContractorName = (raw, key) => {
+            if (key === 'mulchand')
+                return 'Mulchand Labour Contractor';
+            if (key === 'prakash')
+                return 'Prakash Labour Contractor';
+            if (key === 'kamal')
+                return 'Kamal Labour Contractor';
+            const base = (raw || 'Contractor')
+                .replace(/\b(labour|labor|thekedaar|thekedar|contractor|mistri|group|company)\b/gi, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+            if (!base)
+                return (raw || 'Contractor').trim();
+            const titled = base
+                .split(' ')
+                .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+                .join(' ');
+            return `${titled} Labour Contractor`;
+        };
         const summaryByContractor = {};
         for (const e of combinedEntries) {
             const rawName = (e.subContractor?.name || 'Unknown').trim();
             const key = normalizeContractorKey(rawName);
             if (!summaryByContractor[key]) {
-                summaryByContractor[key] = { name: rawName, totalWork: 0, totalPaid: 0, balance: 0 };
+                summaryByContractor[key] = {
+                    name: formatContractorName(rawName, key),
+                    totalWork: 0,
+                    totalPaid: 0,
+                    balance: 0,
+                };
             }
             summaryByContractor[key].totalWork += Number(e.workAmount);
             summaryByContractor[key].totalPaid += Number(e.paidAmount);
