@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import { Prisma, VehicleReadingType, PaymentMode } from '@prisma/client';
+import { paymentModeField } from '../utils/paymentMode';
 import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
@@ -27,7 +28,7 @@ const vehicleLogSchema = z.object({
   dieselAdded: z.number().min(0).default(0),
   dieselClosing: z.number().min(0).default(0),
   petrolAmount: z.number().min(0).default(0),
-  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
+  paymentMode: paymentModeField(PaymentMode.CASH),
   driverName: z.string().optional().nullable(),
 });
 

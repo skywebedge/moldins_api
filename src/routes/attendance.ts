@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { AttendanceStatus, PaymentMode, AuditAction, Prisma } from '@prisma/client';
+import { paymentModeField } from '../utils/paymentMode';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
@@ -32,7 +33,7 @@ const attendanceEntrySchema = z.object({
   inTime: z.string().optional().nullable(),
   outTime: z.string().optional().nullable(),
   dailyRate: z.union([z.number(), z.string()]).optional(),
-  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
+  paymentMode: paymentModeField(PaymentMode.CASH),
   paidAmount: z.union([z.number(), z.string()]).default(0),
 });
 

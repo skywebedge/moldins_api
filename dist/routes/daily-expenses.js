@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
+const paymentMode_1 = require("../utils/paymentMode");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
@@ -17,14 +18,7 @@ const dailyExpenseSchema = zod_1.z.object({
         message: 'राशि शून्य से अधिक होनी चाहिए',
     }),
     paidBy: zod_1.z.string().min(1, 'खर्च करने वाले व्यक्ति का नाम आवश्यक है (Paid by is required)'),
-    paymentMode: zod_1.z.preprocess((val) => {
-        const up = String(val || 'CASH').toUpperCase().trim();
-        if (up === 'UPI')
-            return client_1.PaymentMode.ONLINE;
-        if (up === 'CHEQUE' || up === 'RTGS' || up === 'NEFT')
-            return client_1.PaymentMode.BANK;
-        return up;
-    }, zod_1.z.nativeEnum(client_1.PaymentMode)).default(client_1.PaymentMode.CASH),
+    paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CASH),
     receiptPhotoUrl: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
 });

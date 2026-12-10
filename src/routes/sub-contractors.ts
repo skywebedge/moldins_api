@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { PaymentMode, PartyType, Prisma } from '@prisma/client';
+import { paymentModeField } from '../utils/paymentMode';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
@@ -18,7 +19,7 @@ const subContractorWorkSchema = z.object({
     message: 'दर अमान्य है',
   }),
   paidAmount: z.union([z.number(), z.string()]).default(0),
-  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
+  paymentMode: paymentModeField(PaymentMode.CASH),
   remarks: z.string().optional().nullable(),
 });
 

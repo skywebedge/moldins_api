@@ -9,6 +9,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import prisma from '../prisma';
+import { paymentModeField } from '../utils/paymentMode';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { syncProductStock } from './daily-production';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
@@ -42,7 +43,7 @@ const deliveryChallanSchema = z.object({
   gstDetails: z.string().optional().nullable(),
   address: z.string().optional().nullable(),
   mobileNo: z.string().optional().nullable(),
-  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CREDIT),
+  paymentMode: paymentModeField(PaymentMode.CREDIT),
   tractorOwnerName: z.string().optional().nullable(),
   siteSupervisorName: z.string().optional().nullable(),
   siteSupervisorMobile: z.string().optional().nullable(),

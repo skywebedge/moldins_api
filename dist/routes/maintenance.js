@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
+const paymentMode_1 = require("../utils/paymentMode");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
@@ -20,7 +21,7 @@ const maintenanceSchema = zod_1.z.object({
     materialUsed: zod_1.z.string().optional().nullable(),
     labourCost: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     materialCost: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
-    paymentMode: zod_1.z.nativeEnum(client_1.PaymentMode).default(client_1.PaymentMode.CASH),
+    paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CASH),
     photoUrl: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
 });

@@ -7,6 +7,7 @@ const express_1 = __importDefault(require("express"));
 const client_1 = require("@prisma/client");
 const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
+const paymentMode_1 = require("../utils/paymentMode");
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
@@ -21,7 +22,7 @@ const maintenanceSchema = zod_1.z.object({
     partReplaced: zod_1.z.string().optional().nullable(),
     amount: zod_1.z.number().min(0, 'राशि 0 या अधिक होनी चाहिए (Amount must be >= 0)'),
     personName: zod_1.z.string().optional().nullable(),
-    paymentMode: zod_1.z.nativeEnum(client_1.PaymentMode).default(client_1.PaymentMode.CASH),
+    paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CASH),
     photoUrl: zod_1.z.string().optional().nullable(),
 });
 // GET /api/site-operations/maintenance
@@ -133,7 +134,7 @@ const rentalSchema = zod_1.z.object({
     fromDate: zod_1.z.string().min(1, 'प्रारंभ तिथि आवश्यक है (From date is required)'),
     toDate: zod_1.z.string().min(1, 'समाप्ति तिथि आवश्यक है (To date is required)'),
     totalDays: zod_1.z.number().min(0.5).optional(),
-    paymentMode: zod_1.z.nativeEnum(client_1.PaymentMode).default(client_1.PaymentMode.CASH),
+    paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CASH),
     photoUrl: zod_1.z.string().optional().nullable(),
 });
 // GET /api/site-operations/rentals

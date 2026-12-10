@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const client_1 = require("@prisma/client");
+const paymentMode_1 = require("../utils/paymentMode");
 const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
@@ -29,7 +30,7 @@ const vehicleLogSchema = zod_1.z.object({
     dieselAdded: zod_1.z.number().min(0).default(0),
     dieselClosing: zod_1.z.number().min(0).default(0),
     petrolAmount: zod_1.z.number().min(0).default(0),
-    paymentMode: zod_1.z.nativeEnum(client_1.PaymentMode).default(client_1.PaymentMode.CASH),
+    paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CASH),
     driverName: zod_1.z.string().optional().nullable(),
 });
 // GET /api/vehicles - List paginated vehicles

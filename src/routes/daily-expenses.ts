@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { PaymentMode, Prisma } from '@prisma/client';
+import { paymentModeField } from '../utils/paymentMode';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
@@ -14,12 +15,7 @@ const dailyExpenseSchema = z.object({
     message: 'राशि शून्य से अधिक होनी चाहिए',
   }),
   paidBy: z.string().min(1, 'खर्च करने वाले व्यक्ति का नाम आवश्यक है (Paid by is required)'),
-  paymentMode: z.preprocess((val) => {
-    const up = String(val || 'CASH').toUpperCase().trim();
-    if (up === 'UPI') return PaymentMode.ONLINE;
-    if (up === 'CHEQUE' || up === 'RTGS' || up === 'NEFT') return PaymentMode.BANK;
-    return up;
-  }, z.nativeEnum(PaymentMode)).default(PaymentMode.CASH),
+  paymentMode: paymentModeField(PaymentMode.CASH),
   receiptPhotoUrl: z.string().optional().nullable(),
   remarks: z.string().optional().nullable(),
 });

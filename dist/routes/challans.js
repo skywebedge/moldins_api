@@ -7,6 +7,7 @@ const express_1 = __importDefault(require("express"));
 const zod_1 = require("zod");
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
+const paymentMode_1 = require("../utils/paymentMode");
 const auth_1 = require("../middleware/auth");
 const daily_production_1 = require("./daily-production");
 const pagination_1 = require("../utils/pagination");
@@ -36,7 +37,7 @@ const deliveryChallanSchema = zod_1.z.object({
     gstDetails: zod_1.z.string().optional().nullable(),
     address: zod_1.z.string().optional().nullable(),
     mobileNo: zod_1.z.string().optional().nullable(),
-    paymentMode: zod_1.z.nativeEnum(client_1.PaymentMode).default(client_1.PaymentMode.CREDIT),
+    paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CREDIT),
     tractorOwnerName: zod_1.z.string().optional().nullable(),
     siteSupervisorName: zod_1.z.string().optional().nullable(),
     siteSupervisorMobile: zod_1.z.string().optional().nullable(),

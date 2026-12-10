@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { PaymentMode, Prisma } from '@prisma/client';
+import { paymentModeField } from '../utils/paymentMode';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
@@ -18,7 +19,7 @@ const rentalSchema = z.object({
   totalDays: z.union([z.number(), z.string()]).optional(),
   totalAmount: z.union([z.number(), z.string()]).optional(),
   billingType: z.enum(['DAILY', 'HOURLY']).optional(),
-  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
+  paymentMode: paymentModeField(PaymentMode.CASH),
   photoUrl: z.string().optional().nullable(),
   remarks: z.string().optional().nullable(),
 });

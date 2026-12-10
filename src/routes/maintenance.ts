@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { PaymentMode, Prisma } from '@prisma/client';
+import { paymentModeField } from '../utils/paymentMode';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
@@ -17,7 +18,7 @@ const maintenanceSchema = z.object({
   materialUsed: z.string().optional().nullable(),
   labourCost: z.union([z.number(), z.string()]).default(0),
   materialCost: z.union([z.number(), z.string()]).default(0),
-  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
+  paymentMode: paymentModeField(PaymentMode.CASH),
   photoUrl: z.string().optional().nullable(),
   remarks: z.string().optional().nullable(),
 });

@@ -9,6 +9,7 @@ import {
 } from '@prisma/client';
 import { z } from 'zod';
 import prisma from '../prisma';
+import { paymentModeField } from '../utils/paymentMode';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
@@ -25,7 +26,7 @@ const maintenanceSchema = z.object({
   partReplaced: z.string().optional().nullable(),
   amount: z.number().min(0, 'राशि 0 या अधिक होनी चाहिए (Amount must be >= 0)'),
   personName: z.string().optional().nullable(),
-  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
+  paymentMode: paymentModeField(PaymentMode.CASH),
   photoUrl: z.string().optional().nullable(),
 });
 
@@ -154,7 +155,7 @@ const rentalSchema = z.object({
   fromDate: z.string().min(1, 'प्रारंभ तिथि आवश्यक है (From date is required)'),
   toDate: z.string().min(1, 'समाप्ति तिथि आवश्यक है (To date is required)'),
   totalDays: z.number().min(0.5).optional(),
-  paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
+  paymentMode: paymentModeField(PaymentMode.CASH),
   photoUrl: z.string().optional().nullable(),
 });
 
