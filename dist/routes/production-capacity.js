@@ -70,26 +70,28 @@ router.get('/dashboard-kpis', auth_1.requireAuth, (0, auth_1.requirePermission)(
                 productDispatchMap.set(it.productId, current + Number(it.pieces || 0));
             });
         });
-        const productRows = [];
-        let totalAlerts = 0;
         const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(products.map((p) => p.id));
-        for (const prod of products) {
+        const capResults = await Promise.all(products.map(async (prod) => {
             const ordered = productOrderMap.get(prod.id) || 0;
             const dispatched = productDispatchMap.get(prod.id) || 0;
             const pendingOrder = Math.max(0, ordered - dispatched);
-            let cap;
+            let cap = null;
             try {
                 cap = await (0, productionCapacity_1.calculateProductionCapacity)(prod.id, pendingOrder);
             }
             catch {
                 cap = null;
             }
+            return { prod, pendingOrder, cap };
+        }));
+        let totalAlerts = 0;
+        const productRows = capResults.map(({ prod, pendingOrder, cap }) => {
             const canMake = cap?.possiblePieces || 0;
             const shortBy = Math.max(0, pendingOrder - canMake);
             const hasAlert = pendingOrder > canMake;
             if (hasAlert)
                 totalAlerts++;
-            productRows.push({
+            return {
                 productId: prod.id,
                 productName: prod.name,
                 grade: gradeMap.get(prod.id) || prod.grade,
@@ -98,10 +100,11 @@ router.get('/dashboard-kpis', auth_1.requireAuth, (0, auth_1.requirePermission)(
                 canMake,
                 shortBy,
                 hasAlert,
+                hasRecipe: cap?.hasRecipe ?? false,
                 limitingMaterial: cap?.limitingMaterial?.name || '—',
                 shortageList: cap?.shortageList || [],
-            });
-        }
+            };
+        });
         const responseData = {
             products: productRows,
             totalAlerts,
