@@ -62,6 +62,24 @@ const MISSING_COLUMN_PATCHES: ColumnPatch[] = [
 
 const NEW_TABLE_STATEMENTS: Array<{ table: string; sql: string }> = [
   {
+    table: 'site_documents',
+    sql: `CREATE TABLE IF NOT EXISTS \`site_documents\` (
+      \`id\` VARCHAR(191) NOT NULL,
+      \`title\` VARCHAR(255) NOT NULL,
+      \`category\` VARCHAR(100) NOT NULL DEFAULT 'GENERAL',
+      \`siteId\` VARCHAR(191) NULL,
+      \`siteName\` VARCHAR(255) NULL,
+      \`documentDate\` VARCHAR(32) NULL,
+      \`fileUrls\` TEXT NOT NULL,
+      \`notes\` TEXT NULL,
+      \`uploadedBy\` VARCHAR(191) NULL,
+      \`createdAt\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      \`deletedAt\` DATETIME(3) NULL,
+      INDEX \`site_documents_deletedAt_createdAt_idx\`(\`deletedAt\`, \`createdAt\`),
+      PRIMARY KEY (\`id\`)
+    ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+  },
+  {
     table: 'purchase_bills',
     sql: `CREATE TABLE IF NOT EXISTS \`purchase_bills\` (
       \`id\` VARCHAR(191) NOT NULL,
