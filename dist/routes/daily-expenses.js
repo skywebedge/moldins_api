@@ -17,7 +17,14 @@ const dailyExpenseSchema = zod_1.z.object({
         message: 'राशि शून्य से अधिक होनी चाहिए',
     }),
     paidBy: zod_1.z.string().min(1, 'खर्च करने वाले व्यक्ति का नाम आवश्यक है (Paid by is required)'),
-    paymentMode: zod_1.z.nativeEnum(client_1.PaymentMode).default(client_1.PaymentMode.CASH),
+    paymentMode: zod_1.z.preprocess((val) => {
+        const up = String(val || 'CASH').toUpperCase().trim();
+        if (up === 'UPI')
+            return client_1.PaymentMode.ONLINE;
+        if (up === 'CHEQUE' || up === 'RTGS' || up === 'NEFT')
+            return client_1.PaymentMode.BANK;
+        return up;
+    }, zod_1.z.nativeEnum(client_1.PaymentMode)).default(client_1.PaymentMode.CASH),
     receiptPhotoUrl: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
 });
