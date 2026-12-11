@@ -17,7 +17,9 @@ const materialEntrySchema = zod_1.z.object({
     entryDate: zod_1.z.string().optional(),
     challanNo: zod_1.z.string().optional().nullable(),
     supplierId: zod_1.z.string().optional().nullable(),
-    rawMaterialId: zod_1.z.string().min(1, 'सामग्री चुनना आवश्यक है'),
+    rawMaterialId: zod_1.z.string().optional(),
+    rawMaterialName: zod_1.z.string().optional(),
+    rawMaterialUnit: zod_1.z.string().optional(),
     quantity: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).refine((v) => Number(v) > 0, {
         message: 'मात्रा शून्य से अधिक होनी चाहिए',
     }),
@@ -139,14 +141,59 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSto
                 errors: parsed.error.errors,
             });
         }
-        const { entryType, entryDate, challanNo, supplierId, rawMaterialId, quantity, rate, vehicleNumber, grossWeight, emptyTrolley, photoUrl, isGpsMissing, latitude, longitude, accuracy, } = parsed.data;
-        // 1. Fetch raw material to verify existence and get unit
-        const rawMaterial = await prisma_1.default.rawMaterial.findFirst({
-            where: { id: rawMaterialId, deletedAt: null },
-        });
+        const { entryType, entryDate, challanNo, supplierId, rawMaterialId, rawMaterialName, rawMaterialUnit, quantity, rate, vehicleNumber, grossWeight, emptyTrolley, photoUrl, isGpsMissing, latitude, longitude, accuracy, } = parsed.data;
+        // 1. Fetch or auto-create raw material
+        let rawMaterial = rawMaterialId
+            ? await prisma_1.default.rawMaterial.findFirst({
+                where: { id: rawMaterialId, deletedAt: null },
+            })
+            : null;
+        if (!rawMaterial && rawMaterialName && rawMaterialName.trim()) {
+            const cleanName = rawMaterialName.trim();
+            const allActive = await prisma_1.default.rawMaterial.findMany({
+                where: { deletedAt: null },
+            });
+            rawMaterial =
+                allActive.find((m) => m.name.trim().toLowerCase() === cleanName.toLowerCase()) || null;
+            if (!rawMaterial) {
+                let defaultCat = await prisma_1.default.materialCategory.findFirst({
+                    where: { deletedAt: null },
+                    orderBy: { createdAt: 'asc' },
+                });
+                if (!defaultCat) {
+                    defaultCat = await prisma_1.default.materialCategory.create({
+                        data: { name: 'General', nameHindi: 'सामान्य' },
+                    });
+                }
+                const unitUp = String(rawMaterialUnit || 'KG').toUpperCase().trim();
+                const resolvedUnit = unitUp === 'TON' || unitUp === 'TONNE'
+                    ? client_1.MaterialUnit.TONNE
+                    : unitUp === 'CFT'
+                        ? client_1.MaterialUnit.CFT
+                        : unitUp === 'GRAM' || unitUp === 'GM'
+                            ? client_1.MaterialUnit.GRAM
+                            : unitUp === 'NOS' || unitUp === 'PCS' || unitUp === 'BAGS'
+                                ? client_1.MaterialUnit.NOS
+                                : unitUp === 'LITRE' || unitUp === 'LTR'
+                                    ? client_1.MaterialUnit.LITRE
+                                    : client_1.MaterialUnit.KG;
+                rawMaterial = await prisma_1.default.rawMaterial.create({
+                    data: {
+                        name: cleanName,
+                        categoryId: defaultCat.id,
+                        unit: resolvedUnit,
+                        avgPurchaseRate: new client_1.Prisma.Decimal(rate || 0),
+                        currentStock: new client_1.Prisma.Decimal(0),
+                        minStock: new client_1.Prisma.Decimal(0),
+                        createdBy: req.user?.id,
+                    },
+                });
+            }
+        }
         if (!rawMaterial) {
             return res.status(404).json({ success: false, message: 'कच्चा माल नहीं मिला' });
         }
+        const resolvedRawMaterialId = rawMaterial.id;
         const qtyNum = new client_1.Prisma.Decimal(quantity);
         const rateNum = new client_1.Prisma.Decimal(rate || 0);
         // AUTO calculation 1: Amount = Qty * Rate
@@ -167,7 +214,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSto
                     entryDate: entryDate ? new Date(entryDate) : new Date(),
                     challanNo: challanNo || null,
                     supplierId: supplierId || null,
-                    rawMaterialId,
+                    rawMaterialId: resolvedRawMaterialId,
                     quantity: qtyNum,
                     rate: rateNum,
                     amount: amountNum,
@@ -190,7 +237,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSto
             await tx.stockMovement.create({
                 data: {
                     itemType: client_1.StockItemType.RAW_MATERIAL,
-                    itemId: rawMaterialId,
+                    itemId: resolvedRawMaterialId,
                     movementType: entryType === client_1.MaterialEntryType.INWARD
                         ? client_1.StockMovementType.INWARD
                         : client_1.StockMovementType.USAGE,
@@ -204,11 +251,11 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSto
                 },
             });
             // c. Sync stock ledger balance into raw_materials cache
-            const updatedBalance = await syncRawMaterialStock(tx, rawMaterialId);
+            const updatedBalance = await syncRawMaterialStock(tx, resolvedRawMaterialId);
             // d. If Inward with positive rate, update average purchase rate
             if (entryType === client_1.MaterialEntryType.INWARD && rateNum.gt(0)) {
                 await tx.rawMaterial.update({
-                    where: { id: rawMaterialId },
+                    where: { id: resolvedRawMaterialId },
                     data: { avgPurchaseRate: rateNum },
                 });
             }
@@ -302,7 +349,7 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canMana
 router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageStock'), async (req, res) => {
     try {
         const { id } = req.params;
-        const { entryType, entryDate, challanNo, supplierId, rawMaterialId, quantity, rate, vehicleNumber, grossWeight, emptyTrolley, photoUrl, } = req.body;
+        const { entryType, entryDate, challanNo, supplierId, rawMaterialId, rawMaterialName, rawMaterialUnit, quantity, rate, vehicleNumber, grossWeight, emptyTrolley, photoUrl, } = req.body;
         const existing = await prisma_1.default.materialEntry.findFirst({
             where: { id, deletedAt: null },
             include: { rawMaterial: true },
