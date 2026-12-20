@@ -19,9 +19,10 @@ const MISSING_COLUMN_PATCHES = [
     { table: 'products', column: 'imageUrl', definition: 'VARCHAR(191) NULL' },
     // Recipe variants column
     { table: 'recipes', column: 'variants', definition: 'JSON NULL' },
-    // ItemIssue stock link & photo column
+    // ItemIssue stock link, photo & consumable flag columns
     { table: 'item_issues', column: 'consumableId', definition: 'VARCHAR(191) NULL' },
     { table: 'item_issues', column: 'photoUrl', definition: 'TEXT NULL' },
+    { table: 'item_issues', column: 'isConsumable', definition: 'TINYINT(1) NOT NULL DEFAULT 0' },
     // PaymentTransaction receipt photo column
     { table: 'payment_transactions', column: 'photoUrl', definition: 'TEXT NULL' },
     // FactoryMaintenance logbook columns

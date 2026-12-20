@@ -735,6 +735,7 @@ model ItemIssue {
   issueDate       DateTime     @default(now())
   returnDate      DateTime?
   status          IssueStatus  @default(ISSUED)
+  isConsumable    Boolean      @default(false)
   remarks         String?
   photoUrl        String?      @db.Text
 

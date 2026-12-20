@@ -16,6 +16,7 @@ const itemIssueSchema = zod_1.z.object({
     issuedTo: zod_1.z.string().min(1, 'प्राप्तकर्ता व्यक्ति का नाम आवश्यक है'),
     issueDate: zod_1.z.string().optional(),
     returnDate: zod_1.z.string().optional().nullable(),
+    isConsumable: zod_1.z.boolean().optional().default(false),
     remarks: zod_1.z.string().optional().nullable(),
     photoUrl: zod_1.z.string().optional().nullable(),
 });
@@ -48,7 +49,8 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
         const today = new Date();
         // Add overdue flag: if status is ISSUED and returnDate is past today
         const mapped = issues.map((iss) => {
-            const isOverdue = iss.status === client_1.IssueStatus.ISSUED &&
+            const isOverdue = !iss.isConsumable &&
+                iss.status === client_1.IssueStatus.ISSUED &&
                 iss.returnDate !== null &&
                 new Date(iss.returnDate) < today;
             return {
@@ -81,8 +83,9 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
                 consumableId: data.consumableId || null,
                 issuedTo: data.issuedTo,
                 issueDate: data.issueDate ? new Date(data.issueDate) : new Date(),
-                returnDate: data.returnDate ? new Date(data.returnDate) : null,
+                returnDate: data.isConsumable ? null : data.returnDate ? new Date(data.returnDate) : null,
                 status: client_1.IssueStatus.ISSUED,
+                isConsumable: Boolean(data.isConsumable),
                 remarks: data.remarks,
                 photoUrl: data.photoUrl || null,
                 createdBy: req.user?.name,
@@ -137,6 +140,7 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 ...(b.issuedTo !== undefined ? { issuedTo: String(b.issuedTo).trim() } : {}),
                 ...(b.returnDate !== undefined ? { returnDate: b.returnDate ? new Date(b.returnDate) : null } : {}),
                 ...(b.status !== undefined ? { status: b.status } : {}),
+                ...(b.isConsumable !== undefined ? { isConsumable: Boolean(b.isConsumable) } : {}),
                 ...(resolvedRemarks !== undefined ? { remarks: resolvedRemarks } : {}),
                 ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),
             },

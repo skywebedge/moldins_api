@@ -13,6 +13,7 @@ const itemIssueSchema = z.object({
   issuedTo: z.string().min(1, 'प्राप्तकर्ता व्यक्ति का नाम आवश्यक है'),
   issueDate: z.string().optional(),
   returnDate: z.string().optional().nullable(),
+  isConsumable: z.boolean().optional().default(false),
   remarks: z.string().optional().nullable(),
   photoUrl: z.string().optional().nullable(),
 });
@@ -54,6 +55,7 @@ router.get(
       // Add overdue flag: if status is ISSUED and returnDate is past today
       const mapped = issues.map((iss) => {
         const isOverdue =
+          !iss.isConsumable &&
           iss.status === IssueStatus.ISSUED &&
           iss.returnDate !== null &&
           new Date(iss.returnDate) < today;
@@ -95,8 +97,9 @@ router.post(
           consumableId: data.consumableId || null,
           issuedTo: data.issuedTo,
           issueDate: data.issueDate ? new Date(data.issueDate) : new Date(),
-          returnDate: data.returnDate ? new Date(data.returnDate) : null,
+          returnDate: data.isConsumable ? null : data.returnDate ? new Date(data.returnDate) : null,
           status: IssueStatus.ISSUED,
+          isConsumable: Boolean(data.isConsumable),
           remarks: data.remarks,
           photoUrl: data.photoUrl || null,
           createdBy: (req as any).user?.name,
@@ -166,6 +169,7 @@ router.put(
           ...(b.issuedTo !== undefined ? { issuedTo: String(b.issuedTo).trim() } : {}),
           ...(b.returnDate !== undefined ? { returnDate: b.returnDate ? new Date(b.returnDate) : null } : {}),
           ...(b.status !== undefined ? { status: b.status } : {}),
+          ...(b.isConsumable !== undefined ? { isConsumable: Boolean(b.isConsumable) } : {}),
           ...(resolvedRemarks !== undefined ? { remarks: resolvedRemarks } : {}),
           ...(b.photoUrl !== undefined ? { photoUrl: b.photoUrl || null } : {}),
         },

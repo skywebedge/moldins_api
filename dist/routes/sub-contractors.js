@@ -11,12 +11,13 @@ const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const router = express_1.default.Router();
-const subContractorWorkSchema = zod_1.z.object({
+const subContractorWorkSchema = zod_1.z
+    .object({
     subContractorId: zod_1.z.string().min(1, 'सब-ठेकेदार चुनना आवश्यक है'),
     date: zod_1.z.string().optional(),
     itemWork: zod_1.z.string().min(1, 'कार्य / काम का विवरण आवश्यक है'),
-    quantity: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).refine((v) => Number(v) > 0, {
-        message: 'मात्रा शून्य से अधिक होनी चाहिए',
+    quantity: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).refine((v) => Number(v) >= 0, {
+        message: 'मात्रा शून्य से कम नहीं हो सकती',
     }),
     rate: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).refine((v) => Number(v) >= 0, {
         message: 'दर अमान्य है',
@@ -24,6 +25,9 @@ const subContractorWorkSchema = zod_1.z.object({
     paidAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CASH),
     remarks: zod_1.z.string().optional().nullable(),
+})
+    .refine((d) => Number(d.quantity) > 0 || Number(d.paidAmount || 0) > 0, {
+    message: 'मात्रा या भुगतान राशि शून्य से अधिक होनी चाहिए',
 });
 // GET /api/sub-contractors - List paginated ledger entries with contractor details & balance
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
@@ -166,11 +170,15 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             const key = normalizeContractorKey(rawName);
             if (!summaryByContractor[key]) {
                 summaryByContractor[key] = {
+                    subContractorId: e.subContractorId || '',
                     name: formatContractorName(rawName, key),
                     totalWork: 0,
                     totalPaid: 0,
                     balance: 0,
                 };
+            }
+            if (!summaryByContractor[key].subContractorId && e.subContractorId) {
+                summaryByContractor[key].subContractorId = e.subContractorId;
             }
             summaryByContractor[key].totalWork += Number(e.workAmount);
             summaryByContractor[key].totalPaid += Number(e.paidAmount);

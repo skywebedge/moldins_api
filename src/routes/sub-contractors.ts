@@ -8,20 +8,24 @@ import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = express.Router();
 
-const subContractorWorkSchema = z.object({
-  subContractorId: z.string().min(1, 'सब-ठेकेदार चुनना आवश्यक है'),
-  date: z.string().optional(),
-  itemWork: z.string().min(1, 'कार्य / काम का विवरण आवश्यक है'),
-  quantity: z.union([z.number(), z.string()]).refine((v) => Number(v) > 0, {
-    message: 'मात्रा शून्य से अधिक होनी चाहिए',
-  }),
-  rate: z.union([z.number(), z.string()]).refine((v) => Number(v) >= 0, {
-    message: 'दर अमान्य है',
-  }),
-  paidAmount: z.union([z.number(), z.string()]).default(0),
-  paymentMode: paymentModeField(PaymentMode.CASH),
-  remarks: z.string().optional().nullable(),
-});
+const subContractorWorkSchema = z
+  .object({
+    subContractorId: z.string().min(1, 'सब-ठेकेदार चुनना आवश्यक है'),
+    date: z.string().optional(),
+    itemWork: z.string().min(1, 'कार्य / काम का विवरण आवश्यक है'),
+    quantity: z.union([z.number(), z.string()]).refine((v) => Number(v) >= 0, {
+      message: 'मात्रा शून्य से कम नहीं हो सकती',
+    }),
+    rate: z.union([z.number(), z.string()]).refine((v) => Number(v) >= 0, {
+      message: 'दर अमान्य है',
+    }),
+    paidAmount: z.union([z.number(), z.string()]).default(0),
+    paymentMode: paymentModeField(PaymentMode.CASH),
+    remarks: z.string().optional().nullable(),
+  })
+  .refine((d) => Number(d.quantity) > 0 || Number(d.paidAmount || 0) > 0, {
+    message: 'मात्रा या भुगतान राशि शून्य से अधिक होनी चाहिए',
+  });
 
 // GET /api/sub-contractors - List paginated ledger entries with contractor details & balance
 router.get(
@@ -179,7 +183,7 @@ router.get(
 
       const summaryByContractor: Record<
         string,
-        { name: string; totalWork: number; totalPaid: number; balance: number }
+        { subContractorId: string; name: string; totalWork: number; totalPaid: number; balance: number }
       > = {};
 
       for (const e of combinedEntries) {
@@ -187,11 +191,15 @@ router.get(
         const key = normalizeContractorKey(rawName);
         if (!summaryByContractor[key]) {
           summaryByContractor[key] = {
+            subContractorId: e.subContractorId || '',
             name: formatContractorName(rawName, key),
             totalWork: 0,
             totalPaid: 0,
             balance: 0,
           };
+        }
+        if (!summaryByContractor[key].subContractorId && e.subContractorId) {
+          summaryByContractor[key].subContractorId = e.subContractorId;
         }
         summaryByContractor[key].totalWork += Number(e.workAmount);
         summaryByContractor[key].totalPaid += Number(e.paidAmount);
