@@ -3,12 +3,71 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.computeSyncedStock = computeSyncedStock;
 exports.getOpeningStockBalance = getOpeningStockBalance;
 exports.setOpeningStockMovement = setOpeningStockMovement;
 const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const daily_production_1 = require("../routes/daily-production");
 const material_entries_1 = require("../routes/material-entries");
+function toDateKey(d) {
+    if (!d)
+        return '';
+    const dt = d instanceof Date ? d : new Date(d);
+    if (Number.isNaN(dt.getTime()))
+        return '';
+    return dt.toISOString().slice(0, 10);
+}
+/**
+ * Computes synced stock from StockMovement ledger.
+ * If an OPENING_STOCK entry exists, only movements on or after that opening date are added to it.
+ */
+async function computeSyncedStock(tx, itemType, itemId) {
+    const movements = await tx.stockMovement.findMany({
+        where: { itemType, itemId, deletedAt: null },
+        select: {
+            quantity: true,
+            referenceType: true,
+            referenceId: true,
+            createdAt: true,
+        },
+    });
+    const openingMov = movements.find((m) => m.referenceType === 'OPENING_STOCK');
+    if (!openingMov) {
+        const total = movements.reduce((sum, m) => sum + (Number(m.quantity) || 0), 0);
+        return new client_1.Prisma.Decimal(Math.round((total + Number.EPSILON) * 100) / 100);
+    }
+    const openingDateKey = toDateKey(openingMov.createdAt);
+    const prodIds = movements.filter((m) => m.referenceType === 'PRODUCTION' && m.referenceId).map((m) => m.referenceId);
+    const challanIds = movements.filter((m) => m.referenceType === 'DELIVERY_CHALLAN' && m.referenceId).map((m) => m.referenceId);
+    const entryIds = movements.filter((m) => m.referenceType === 'MATERIAL_ENTRY' && m.referenceId).map((m) => m.referenceId);
+    const breakageIds = movements.filter((m) => m.referenceType === 'MOULD_BREAKAGE' && m.referenceId).map((m) => m.referenceId);
+    const [prods, challans, entries, breakages] = await Promise.all([
+        prodIds.length ? tx.dailyProduction.findMany({ where: { id: { in: prodIds } }, select: { id: true, productionDate: true } }) : [],
+        challanIds.length ? tx.deliveryChallan.findMany({ where: { id: { in: challanIds } }, select: { id: true, date: true } }) : [],
+        entryIds.length ? tx.materialEntry.findMany({ where: { id: { in: entryIds } }, select: { id: true, entryDate: true } }) : [],
+        breakageIds.length ? tx.mouldBreakage.findMany({ where: { id: { in: breakageIds } }, select: { id: true, breakageDate: true } }) : [],
+    ]);
+    const refDateMap = new Map();
+    prods.forEach((p) => refDateMap.set(`PRODUCTION:${p.id}`, toDateKey(p.productionDate)));
+    challans.forEach((c) => refDateMap.set(`DELIVERY_CHALLAN:${c.id}`, toDateKey(c.date)));
+    entries.forEach((e) => refDateMap.set(`MATERIAL_ENTRY:${e.id}`, toDateKey(e.entryDate)));
+    breakages.forEach((b) => refDateMap.set(`MOULD_BREAKAGE:${b.id}`, toDateKey(b.breakageDate)));
+    let total = 0;
+    for (const m of movements) {
+        const qty = Number(m.quantity) || 0;
+        if (m.referenceType === 'OPENING_STOCK') {
+            total += qty;
+            continue;
+        }
+        const refKey = m.referenceType && m.referenceId ? `${m.referenceType}:${m.referenceId}` : '';
+        const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(m.createdAt);
+        if (!openingDateKey || !movDate || movDate >= openingDateKey) {
+            total += qty;
+        }
+    }
+    return new client_1.Prisma.Decimal(Math.round((total + Number.EPSILON) * 100) / 100);
+}
 /**
  * Returns the current OPENING_STOCK ledger sum for a finished product or raw material.
  */
@@ -28,8 +87,11 @@ async function getOpeningStockBalance(itemType, itemId) {
  * Replaces the OPENING_STOCK ledger entry for an item inside a transaction and re-syncs currentStock.
  */
 async function setOpeningStockMovement(tx, params) {
-    const { itemType, itemId, openingQty, unit, createdBy, notes } = params;
+    const { itemType, itemId, openingQty, unit, createdBy, notes, openingDate } = params;
     const cleanQty = Math.round((openingQty + Number.EPSILON) * 100) / 100;
+    const resolvedDate = openingDate
+        ? new Date(openingDate)
+        : new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
     await tx.stockMovement.deleteMany({
         where: {
             itemType,
@@ -50,7 +112,7 @@ async function setOpeningStockMovement(tx, params) {
                 referenceId: itemId,
                 notes: notes || `Initial opening stock (${cleanQty} ${unit})`,
                 createdBy: createdBy || 'Factory Manager',
-                createdAt: new Date('2000-01-01T00:00:00.000Z'),
+                createdAt: resolvedDate,
             },
         });
     }

@@ -11,6 +11,7 @@ const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const auditHelper_1 = require("../utils/auditHelper");
+const openingStockHelper_1 = require("../utils/openingStockHelper");
 const router = express_1.default.Router();
 const materialEntrySchema = zod_1.z.object({
     entryType: zod_1.z.nativeEnum(client_1.MaterialEntryType).default(client_1.MaterialEntryType.INWARD),
@@ -35,17 +36,7 @@ const materialEntrySchema = zod_1.z.object({
 });
 // Helper: Recompute raw material current stock from StockMovement ledger
 async function syncRawMaterialStock(tx, rawMaterialId) {
-    const sumResult = await tx.stockMovement.aggregate({
-        where: {
-            itemId: rawMaterialId,
-            itemType: client_1.StockItemType.RAW_MATERIAL,
-            deletedAt: null,
-        },
-        _sum: {
-            quantity: true,
-        },
-    });
-    const totalStock = sumResult._sum.quantity || new client_1.Prisma.Decimal(0);
+    const totalStock = await (0, openingStockHelper_1.computeSyncedStock)(tx, client_1.StockItemType.RAW_MATERIAL, rawMaterialId);
     await tx.rawMaterial.update({
         where: { id: rawMaterialId },
         data: { currentStock: totalStock },

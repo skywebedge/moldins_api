@@ -39,6 +39,7 @@ const productSchema = zod_1.z.object({
     grade: zod_1.z.string().min(1, 'Concrete grade is required.'),
     unit: zod_1.z.string().default('nos'),
     sellingPrice: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
+    labourRate: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable().default(0),
     minStock: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     openingStock: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
     weightKg: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
@@ -153,7 +154,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
                 errors: parsed.error.errors,
             });
         }
-        const { name, code, type, designName, colour, size, length, width, height, thickness, grade, unit, sellingPrice, minStock, openingStock, weightKg, isFactoryProduct, imageUrl, } = parsed.data;
+        const { name, code, type, designName, colour, size, length, width, height, thickness, grade, unit, sellingPrice, labourRate, minStock, openingStock, weightKg, isFactoryProduct, imageUrl, } = parsed.data;
         const computedSize = size?.trim() || (length && width ? `${length} x ${width}` : 'Standard');
         let finalCode = (code || `PROD-${Date.now().toString().slice(-6)}`).trim();
         const existingProduct = await prisma_1.default.product.findFirst({
@@ -187,6 +188,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
                     grade,
                     unit: unit || 'nos',
                     sellingPrice: toDecimalOrZero(sellingPrice),
+                    labourRate: toDecimalOrZero(labourRate),
                     minStock: toDecimalOrZero(minStock),
                     weightKg: toDecimalOrZero(weightKg),
                     isFactoryProduct: Boolean(isFactoryProduct),
@@ -251,7 +253,7 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRol
                 errors: parsed.error.errors,
             });
         }
-        const { name, code, type, designName, colour, size, length, width, height, thickness, grade, unit, sellingPrice, minStock, openingStock, weightKg, isFactoryProduct, imageUrl, } = parsed.data;
+        const { name, code, type, designName, colour, size, length, width, height, thickness, grade, unit, sellingPrice, labourRate, minStock, openingStock, weightKg, isFactoryProduct, imageUrl, } = parsed.data;
         const cleanCode = code !== undefined ? (code ? code.trim() : null) : undefined;
         if (cleanCode) {
             const dupCode = await prisma_1.default.product.findFirst({
@@ -289,6 +291,7 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRol
                     ...(grade !== undefined ? { grade } : {}),
                     ...(unit !== undefined ? { unit } : {}),
                     ...(sellingPrice !== undefined ? { sellingPrice: toDecimalOrZero(sellingPrice) } : {}),
+                    ...(labourRate !== undefined ? { labourRate: toDecimalOrZero(labourRate) } : {}),
                     ...(minStock !== undefined ? { minStock: toDecimalOrZero(minStock) } : {}),
                     ...(weightKg !== undefined ? { weightKg: toDecimalOrZero(weightKg) } : {}),
                     ...(isFactoryProduct !== undefined ? { isFactoryProduct: Boolean(isFactoryProduct) } : {}),

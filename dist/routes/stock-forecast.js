@@ -71,14 +71,28 @@ router.get('/register', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
             }
             return acc;
         };
+        const prodOpeningDates = new Map();
+        const rmOpeningDates = new Map();
+        for (const mov of movements) {
+            if (mov.referenceType === 'OPENING_STOCK') {
+                const dMap = mov.itemType === client_1.StockItemType.FINISHED_PRODUCT ? prodOpeningDates : rmOpeningDates;
+                dMap.set(mov.itemId, toDateKey(mov.createdAt));
+            }
+        }
         for (const mov of movements) {
             const targetMap = mov.itemType === client_1.StockItemType.FINISHED_PRODUCT ? prodStats : rmStats;
+            const openingDateMap = mov.itemType === client_1.StockItemType.FINISHED_PRODUCT ? prodOpeningDates : rmOpeningDates;
             const acc = getAcc(targetMap, mov.itemId);
             const qty = Number(mov.quantity) || 0;
-            acc.totalAllMovements += qty;
             const isOpeningEntry = mov.referenceType === 'OPENING_STOCK';
             const refKey = mov.referenceType && mov.referenceId ? `${mov.referenceType}:${mov.referenceId}` : '';
             const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(mov.createdAt);
+            const itemOpeningDate = openingDateMap.get(mov.itemId);
+            // Ignore non-opening movements that occurred before the item's opening stock date
+            if (!isOpeningEntry && itemOpeningDate && movDate && movDate < itemOpeningDate) {
+                continue;
+            }
+            acc.totalAllMovements += qty;
             if (isOpeningEntry || (fromDate && movDate && movDate < fromDate)) {
                 acc.opening += qty;
             }

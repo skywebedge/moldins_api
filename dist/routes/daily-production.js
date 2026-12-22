@@ -14,20 +14,11 @@ const pagination_1 = require("../utils/pagination");
 const productGradeSync_1 = require("../utils/productGradeSync");
 const factory_dashboard_1 = require("./factory-dashboard");
 const production_capacity_1 = require("./production-capacity");
+const openingStockHelper_1 = require("../utils/openingStockHelper");
 const router = express_1.default.Router();
 // Helper: Recompute finished product current stock from StockMovement ledger
 async function syncProductStock(tx, productId) {
-    const sumResult = await tx.stockMovement.aggregate({
-        where: {
-            itemId: productId,
-            itemType: client_1.StockItemType.FINISHED_PRODUCT,
-            deletedAt: null,
-        },
-        _sum: {
-            quantity: true,
-        },
-    });
-    const totalStock = sumResult._sum.quantity || new client_1.Prisma.Decimal(0);
+    const totalStock = await (0, openingStockHelper_1.computeSyncedStock)(tx, client_1.StockItemType.FINISHED_PRODUCT, productId);
     await tx.product.update({
         where: { id: productId },
         data: { currentStock: totalStock },
@@ -97,10 +88,11 @@ async function findApplicableRecipe(productId, grade) {
         if (productRecipe)
             return productRecipe;
     }
-    // 3. If not found, check generic recipe for this grade
+    // 3. If not found, check generic recipe (unlinked to any specific product) for this grade
     if (grade) {
         const gradeRecipe = await prisma_1.default.recipe.findFirst({
             where: {
+                productId: null,
                 grade,
                 deletedAt: null,
             },
@@ -115,17 +107,8 @@ async function findApplicableRecipe(productId, grade) {
         if (gradeRecipe)
             return gradeRecipe;
     }
-    // 4. Fallback to any active recipe
-    return await prisma_1.default.recipe.findFirst({
-        where: { deletedAt: null },
-        include: {
-            items: {
-                include: {
-                    rawMaterial: true,
-                },
-            },
-        },
-    });
+    // 4. Do not fall back to another product's recipe
+    return null;
 }
 // GET /api/daily-production/recipe-estimate - Calculate recipe consumption estimate
 router.get('/recipe-estimate', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {

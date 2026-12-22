@@ -32,7 +32,7 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
         const { fromDate, toDate } = req.query;
         const startIso = fromDate ? String(fromDate).slice(0, 10) : '';
         const endIso = toDate ? String(toDate).slice(0, 10) : '';
-        const [parties, challans, materialEntries, subContractors, purchaseBills, paymentTx] = await Promise.all([
+        const [parties, challans, materialEntries, subContractors, purchaseBills, paymentTx, dailyExpenses, cashGivens] = await Promise.all([
             prisma_1.default.party.findMany({ where: { deletedAt: null }, orderBy: { name: 'asc' } }),
             prisma_1.default.deliveryChallan.findMany({
                 where: { deletedAt: null },
@@ -65,6 +65,14 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
             prisma_1.default.paymentTransaction.findMany({
                 where: { deletedAt: null },
                 orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+            }),
+            prisma_1.default.dailyExpense.findMany({
+                where: { deletedAt: null },
+                orderBy: [{ expenseDate: 'asc' }, { createdAt: 'asc' }],
+            }),
+            prisma_1.default.cashGiven.findMany({
+                where: { deletedAt: null },
+                orderBy: [{ givenDate: 'asc' }, { createdAt: 'asc' }],
             }),
         ]);
         const accountMap = new Map();
@@ -336,6 +344,79 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                 credit: isReceipt ? amt : 0,
                 balance: 0,
                 drCr: isReceipt ? 'Cr' : 'Dr',
+            });
+        }
+        // 6. Daily Expense Sheet entries matching any known Party (Supplier/Contractor/Client)
+        for (const exp of dailyExpenses) {
+            if ((exp.remarks || '').includes('[SubContractor:'))
+                continue;
+            const amt = Number(exp.amount || 0);
+            if (amt <= 0)
+                continue;
+            const headLower = (exp.expenseHead || '').trim().toLowerCase();
+            const remarksLower = (exp.remarks || '').trim().toLowerCase();
+            const matchedParty = parties.find((p) => {
+                const pName = p.name.trim().toLowerCase();
+                return pName && (headLower.includes(pName) || remarksLower.includes(pName));
+            });
+            if (!matchedParty)
+                continue;
+            const acc = getOrCreateAccount({
+                partyId: matchedParty.id,
+                name: matchedParty.name,
+                nameHindi: matchedParty.nameHindi,
+                partyType: matchedParty.type,
+                phone: matchedParty.phone,
+                address: matchedParty.address,
+                gstin: matchedParty.gstin,
+            });
+            const dateStr = exp.expenseDate.toISOString().split('T')[0];
+            acc.entries.push({
+                id: `exp-${exp.id}`,
+                date: dateStr,
+                sortKey: `${dateStr}T10-${exp.createdAt.toISOString()}`,
+                particulars: `Daily Expense (${exp.paymentMode}) • ${exp.expenseHead}`,
+                subText: exp.remarks || `Paid by ${exp.paidBy}`,
+                source: 'PAYMENT',
+                debit: amt,
+                credit: 0,
+                balance: 0,
+                drCr: 'Dr',
+            });
+        }
+        // 7. Cash Inward receipts from known Parties (Credit / जमा)
+        for (const cg of cashGivens) {
+            const amt = Number(cg.amount || 0);
+            if (amt <= 0)
+                continue;
+            const srcLower = (cg.personName || '').trim().toLowerCase();
+            const matchedParty = parties.find((p) => {
+                const pName = p.name.trim().toLowerCase();
+                return pName && (srcLower.includes(pName) || pName.includes(srcLower));
+            });
+            if (!matchedParty)
+                continue;
+            const acc = getOrCreateAccount({
+                partyId: matchedParty.id,
+                name: matchedParty.name,
+                nameHindi: matchedParty.nameHindi,
+                partyType: matchedParty.type,
+                phone: matchedParty.phone,
+                address: matchedParty.address,
+                gstin: matchedParty.gstin,
+            });
+            const dateStr = cg.givenDate.toISOString().split('T')[0];
+            acc.entries.push({
+                id: `cg-${cg.id}`,
+                date: dateStr,
+                sortKey: `${dateStr}T11-${cg.createdAt.toISOString()}`,
+                particulars: `Cash Inward Receipt • ${cg.personName}`,
+                subText: cg.remarks || 'Cashbook Inward',
+                source: 'PAYMENT',
+                debit: 0,
+                credit: amt,
+                balance: 0,
+                drCr: 'Cr',
             });
         }
         // Sort chronologically, filter by date range if provided, and compute running balance

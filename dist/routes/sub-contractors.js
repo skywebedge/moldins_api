@@ -68,8 +68,8 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             }),
             prisma_1.default.subContractorLedger.count({ where }),
         ]);
-        // Also include Daily Production contractor labour entries so Sub-Contractor Ledger stays linked
-        const [contractorParties, dailyProductions] = await Promise.all([
+        // Also include Daily Production contractor labour entries & Daily Expense payments so Sub-Contractor Ledger stays linked
+        const [contractorParties, dailyProductions, dailyExpenses] = await Promise.all([
             prisma_1.default.party.findMany({
                 where: { deletedAt: null, type: client_1.PartyType.SUB_CONTRACTOR },
                 select: { id: true, name: true, nameHindi: true, phone: true },
@@ -92,6 +92,21 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 },
                 orderBy: { productionDate: 'desc' },
                 take: 200,
+            }),
+            prisma_1.default.dailyExpense.findMany({
+                where: {
+                    deletedAt: null,
+                    ...(startDate || endDate
+                        ? {
+                            expenseDate: {
+                                ...(startDate ? { gte: new Date(String(startDate)) } : {}),
+                                ...(endDate ? { lte: new Date(String(endDate)) } : {}),
+                            },
+                        }
+                        : {}),
+                },
+                orderBy: { expenseDate: 'desc' },
+                take: 300,
             }),
         ]);
         const autoProductionEntries = [];
@@ -138,7 +153,45 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 isProductionAuto: true,
             });
         }
-        const combinedEntries = [...entries, ...autoProductionEntries].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        const autoExpenseEntries = [];
+        for (const exp of dailyExpenses) {
+            if ((exp.remarks || '').includes('[SubContractor:'))
+                continue;
+            const headLower = (exp.expenseHead || '').toLowerCase();
+            const remarksLower = (exp.remarks || '').toLowerCase();
+            const matchedParty = contractorParties.find((c) => {
+                const cName = c.name.trim().toLowerCase();
+                return cName && (headLower.includes(cName) || remarksLower.includes(cName));
+            });
+            if (!matchedParty)
+                continue;
+            if (subContractorId && matchedParty.id !== String(subContractorId))
+                continue;
+            if (search &&
+                !matchedParty.name.toLowerCase().includes(String(search).toLowerCase()) &&
+                !headLower.includes(String(search).toLowerCase())) {
+                continue;
+            }
+            const amt = Number(exp.amount || 0);
+            if (amt <= 0)
+                continue;
+            autoExpenseEntries.push({
+                id: `exp_${exp.id}`,
+                subContractorId: matchedParty.id,
+                subContractor: matchedParty,
+                date: exp.expenseDate,
+                itemWork: `${exp.expenseHead} (Daily Expense)`,
+                quantity: 1,
+                rate: 0,
+                workAmount: 0,
+                paidAmount: amt,
+                balanceAmount: -amt,
+                paymentMode: exp.paymentMode,
+                remarks: exp.remarks || 'Auto-linked from Daily Expense Sheet',
+                isExpenseAuto: true,
+            });
+        }
+        const combinedEntries = [...entries, ...autoProductionEntries, ...autoExpenseEntries].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
         // Calculate summary totals per sub-contractor (normalized so spelling/casing variants merge)
         const normalizeContractorKey = (raw) => (raw || 'unknown')
             .toLowerCase()
@@ -188,8 +241,8 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             success: true,
             data: combinedEntries,
             summary: Object.values(summaryByContractor),
-            total: total + autoProductionEntries.length,
-            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total + autoProductionEntries.length),
+            total: total + autoProductionEntries.length + autoExpenseEntries.length,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total + autoProductionEntries.length + autoExpenseEntries.length),
         });
     }
     catch (error) {
@@ -215,21 +268,37 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
         const workAmount = qty.mul(rate);
         const paid = new client_1.Prisma.Decimal(data.paidAmount || 0);
         const balanceAmount = workAmount.sub(paid);
-        const record = await prisma_1.default.subContractorLedger.create({
-            data: {
-                subContractorId: data.subContractorId,
-                date: data.date ? new Date(data.date) : new Date(),
-                itemWork: data.itemWork,
-                quantity: qty,
-                rate,
-                workAmount,
-                paidAmount: paid,
-                balanceAmount,
-                paymentMode: data.paymentMode,
-                remarks: data.remarks,
-                createdBy: req.user?.name,
-            },
-            include: { subContractor: true },
+        const record = await prisma_1.default.$transaction(async (tx) => {
+            const created = await tx.subContractorLedger.create({
+                data: {
+                    subContractorId: data.subContractorId,
+                    date: data.date ? new Date(data.date) : new Date(),
+                    itemWork: data.itemWork,
+                    quantity: qty,
+                    rate,
+                    workAmount,
+                    paidAmount: paid,
+                    balanceAmount,
+                    paymentMode: data.paymentMode,
+                    remarks: data.remarks,
+                    createdBy: req.user?.name,
+                },
+                include: { subContractor: true },
+            });
+            if (Number(paid) > 0) {
+                await tx.dailyExpense.create({
+                    data: {
+                        expenseDate: created.date,
+                        expenseHead: `Sub-Contractor: ${contractor.name}`,
+                        amount: paid,
+                        paidBy: req.user?.name || 'Factory',
+                        paymentMode: created.paymentMode,
+                        remarks: `[SubContractor:${created.id}] ${created.itemWork}${created.remarks ? ` | ${created.remarks}` : ''}`,
+                        createdBy: req.user?.name,
+                    },
+                });
+            }
+            return created;
         });
         return res.status(201).json({
             success: true,
@@ -289,10 +358,48 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 dataToUpdate.balanceAmount = new client_1.Prisma.Decimal(work - p);
             }
         }
-        const updated = await prisma_1.default.subContractorLedger.update({
-            where: { id },
-            data: dataToUpdate,
-            include: { subContractor: true },
+        const updated = await prisma_1.default.$transaction(async (tx) => {
+            const rec = await tx.subContractorLedger.update({
+                where: { id },
+                data: dataToUpdate,
+                include: { subContractor: true },
+            });
+            const paidNum = Number(rec.paidAmount || 0);
+            const linkedExpense = await tx.dailyExpense.findFirst({
+                where: { remarks: { contains: `[SubContractor:${id}]` }, deletedAt: null },
+            });
+            if (paidNum > 0) {
+                const contractorName = rec.subContractor?.name || 'Sub-Contractor';
+                if (linkedExpense) {
+                    await tx.dailyExpense.update({
+                        where: { id: linkedExpense.id },
+                        data: {
+                            expenseDate: rec.date,
+                            expenseHead: `Sub-Contractor: ${contractorName}`,
+                            amount: rec.paidAmount,
+                            paymentMode: rec.paymentMode,
+                            remarks: `[SubContractor:${id}] ${rec.itemWork}${rec.remarks ? ` | ${rec.remarks}` : ''}`,
+                        },
+                    });
+                }
+                else {
+                    await tx.dailyExpense.create({
+                        data: {
+                            expenseDate: rec.date,
+                            expenseHead: `Sub-Contractor: ${contractorName}`,
+                            amount: rec.paidAmount,
+                            paidBy: req.user?.name || 'Factory',
+                            paymentMode: rec.paymentMode,
+                            remarks: `[SubContractor:${id}] ${rec.itemWork}${rec.remarks ? ` | ${rec.remarks}` : ''}`,
+                            createdBy: req.user?.name,
+                        },
+                    });
+                }
+            }
+            else if (linkedExpense) {
+                await tx.dailyExpense.delete({ where: { id: linkedExpense.id } });
+            }
+            return rec;
         });
         return res.json({ success: true, data: updated, message: 'सब-ठेकेदार खाता अपडेट किया गया' });
     }
@@ -304,8 +411,13 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.subContractorLedger.delete({
-            where: { id },
+        await prisma_1.default.$transaction(async (tx) => {
+            await tx.dailyExpense.deleteMany({
+                where: { remarks: { contains: `[SubContractor:${id}]` } },
+            });
+            await tx.subContractorLedger.delete({
+                where: { id },
+            });
         });
         return res.json({ success: true, message: 'खाता रिकॉर्ड हटाया गया' });
     }

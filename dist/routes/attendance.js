@@ -248,7 +248,7 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                     }
                     : {}),
         };
-        const [records, total] = await Promise.all([
+        const [records, total, dailyExpenses] = await Promise.all([
             prisma_1.default.attendance.findMany({
                 where,
                 orderBy: { date: 'desc' },
@@ -257,10 +257,36 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 include: { staff: true },
             }),
             prisma_1.default.attendance.count({ where }),
+            prisma_1.default.dailyExpense.findMany({
+                where: { deletedAt: null },
+                select: { id: true, expenseDate: true, expenseHead: true, amount: true, remarks: true },
+            }),
         ]);
+        const enrichedRecords = records.map((rec) => {
+            const staffName = (rec.staff?.name || '').trim().toLowerCase();
+            const recDateKey = rec.date.toISOString().slice(0, 10);
+            if (!staffName)
+                return rec;
+            const matchedExpensePaid = dailyExpenses
+                .filter((e) => {
+                const eDateKey = e.expenseDate.toISOString().slice(0, 10);
+                if (eDateKey !== recDateKey)
+                    return false;
+                const text = `${e.expenseHead || ''} ${e.remarks || ''}`.toLowerCase();
+                return text.includes(staffName);
+            })
+                .reduce((s, e) => s + Number(e.amount || 0), 0);
+            if (matchedExpensePaid <= 0)
+                return rec;
+            return {
+                ...rec,
+                paidAmount: Number(rec.paidAmount || 0) + matchedExpensePaid,
+                expensePaidAmount: matchedExpensePaid,
+            };
+        });
         return res.json({
             success: true,
-            data: records,
+            data: enrichedRecords,
             total,
             pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
         });

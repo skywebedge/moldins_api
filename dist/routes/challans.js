@@ -16,7 +16,7 @@ const deleteHelper_1 = require("../utils/deleteHelper");
 const router = express_1.default.Router();
 const challanVehicleSchema = zod_1.z.object({
     vehicleType: zod_1.z.string().default('Tractor'),
-    vehicleNumber: zod_1.z.string().min(1, 'गाड़ी नंबर आवश्यक है (Vehicle number is required)'),
+    vehicleNumber: zod_1.z.string().optional().default(''),
     grossWeight: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     emptyTrolley: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
 });
@@ -51,7 +51,7 @@ const deliveryChallanSchema = zod_1.z.object({
     latitude: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
     longitude: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
     accuracy: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
-    vehicles: zod_1.z.array(challanVehicleSchema).min(1, 'कम से कम एक गाड़ी आवश्यक है (At least 1 vehicle required)'),
+    vehicles: zod_1.z.array(challanVehicleSchema).optional().default([]),
     items: zod_1.z.array(challanItemSchema).min(1, 'कम से कम एक आइटम आवश्यक है (At least 1 item required)'),
 });
 // Helper: Generate unique delivery challan number
@@ -118,10 +118,71 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             prisma_1.default.deliveryChallan.count({ where }),
         ]);
         const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(challans.flatMap((c) => c.items.map((it) => it.productId)));
-        const syncedChallans = challans.map((c) => ({
-            ...c,
-            items: (0, productGradeSync_1.applyGradeMapToLineItems)(c.items, gradeMap),
-        }));
+        // Compute FIFO paymentStatus (PAID / PARTIAL / CREDIT) for CREDIT challans from PaymentTransaction receipts
+        const partyIds = Array.from(new Set(challans.map((c) => c.partyId).filter(Boolean)));
+        const partyNames = Array.from(new Set(challans.map((c) => (c.party?.name || '').trim()).filter(Boolean)));
+        const statusMap = new Map();
+        if (partyIds.length > 0 && partyNames.length > 0) {
+            const [allCreditChallans, allReceipts, allCashInwards] = await Promise.all([
+                prisma_1.default.deliveryChallan.findMany({
+                    where: { deletedAt: null, partyId: { in: partyIds }, paymentMode: 'CREDIT' },
+                    select: { id: true, partyId: true, totalAmount: true, date: true, createdAt: true, party: { select: { name: true } } },
+                    orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+                }),
+                prisma_1.default.paymentTransaction.findMany({
+                    where: {
+                        deletedAt: null,
+                        type: { in: ['INWARD_RECEIPT', 'ADVANCE_RECEIVED'] },
+                    },
+                    select: { partyName: true, amount: true },
+                }),
+                prisma_1.default.cashGiven.findMany({
+                    where: { deletedAt: null },
+                    select: { personName: true, amount: true },
+                }),
+            ]);
+            const receivedByParty = new Map();
+            for (const r of allReceipts) {
+                const key = (r.partyName || '').trim().toLowerCase();
+                if (!key)
+                    continue;
+                receivedByParty.set(key, (receivedByParty.get(key) || 0) + Number(r.amount || 0));
+            }
+            for (const cg of allCashInwards) {
+                const key = (cg.personName || '').trim().toLowerCase();
+                if (!key)
+                    continue;
+                receivedByParty.set(key, (receivedByParty.get(key) || 0) + Number(cg.amount || 0));
+            }
+            const remainingByParty = new Map(receivedByParty);
+            for (const cc of allCreditChallans) {
+                const key = (cc.party?.name || '').trim().toLowerCase();
+                const avail = remainingByParty.get(key) || 0;
+                const totalAmt = Number(cc.totalAmount || 0);
+                if (avail >= totalAmt && totalAmt > 0) {
+                    statusMap.set(cc.id, { status: 'PAID', paidAmount: totalAmt });
+                    remainingByParty.set(key, avail - totalAmt);
+                }
+                else if (avail > 0) {
+                    statusMap.set(cc.id, { status: 'PARTIAL', paidAmount: avail });
+                    remainingByParty.set(key, 0);
+                }
+                else {
+                    statusMap.set(cc.id, { status: 'CREDIT', paidAmount: 0 });
+                }
+            }
+        }
+        const syncedChallans = challans.map((c) => {
+            const st = c.paymentMode === 'CREDIT'
+                ? statusMap.get(c.id) || { status: 'CREDIT', paidAmount: 0 }
+                : { status: 'PAID', paidAmount: Number(c.totalAmount || 0) };
+            return {
+                ...c,
+                paymentStatus: st.status,
+                paidAgainstChallan: st.paidAmount,
+                items: (0, productGradeSync_1.applyGradeMapToLineItems)(c.items, gradeMap),
+            };
+        });
         return res.json({
             success: true,
             data: syncedChallans,
