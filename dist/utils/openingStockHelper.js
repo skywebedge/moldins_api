@@ -3,6 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.normalizeMovementQty = normalizeMovementQty;
 exports.computeSyncedStock = computeSyncedStock;
 exports.getOpeningStockBalance = getOpeningStockBalance;
 exports.setOpeningStockMovement = setOpeningStockMovement;
@@ -18,6 +19,30 @@ function toDateKey(d) {
         return '';
     return dt.toISOString().slice(0, 10);
 }
+function normalizeMovementQty(qty, movUnit, targetUnit, kgConversionFactor) {
+    const mU = (movUnit || '').trim().toUpperCase();
+    const tU = (targetUnit || '').trim().toUpperCase();
+    if (!mU || !tU || mU === tU)
+        return qty;
+    const cftToKg = kgConversionFactor && kgConversionFactor > 1 ? kgConversionFactor : 48;
+    if (tU === 'CFT' && (mU === 'KG' || mU === 'KGS'))
+        return qty / cftToKg;
+    if (tU === 'CFT' && (mU === 'GRAM' || mU === 'G' || mU === 'GM'))
+        return qty / 1000 / cftToKg;
+    if (tU === 'CFT' && (mU === 'TONNE' || mU === 'TON'))
+        return (qty * 1000) / cftToKg;
+    if (tU === 'KG' && mU === 'CFT')
+        return qty * cftToKg;
+    if (tU === 'KG' && (mU === 'GRAM' || mU === 'G' || mU === 'GM'))
+        return qty / 1000;
+    if (tU === 'KG' && (mU === 'TONNE' || mU === 'TON'))
+        return qty * 1000;
+    if ((tU === 'GRAM' || tU === 'G') && mU === 'KG')
+        return qty * 1000;
+    if (tU === 'TONNE' && mU === 'KG')
+        return qty / 1000;
+    return qty;
+}
 /**
  * Computes synced stock from StockMovement ledger.
  * If an OPENING_STOCK entry exists, only movements on or after that opening date are added to it.
@@ -27,18 +52,40 @@ async function computeSyncedStock(tx, itemType, itemId) {
         where: { itemType, itemId, deletedAt: null },
         select: {
             quantity: true,
+            unit: true,
             referenceType: true,
             referenceId: true,
             createdAt: true,
         },
     });
+    let targetUnit = 'KG';
+    let kgFactor = 48;
+    if (itemType === client_1.StockItemType.RAW_MATERIAL) {
+        const rm = await tx.rawMaterial.findUnique({
+            where: { id: itemId },
+            select: { unit: true, kgConversionFactor: true },
+        });
+        if (rm?.unit)
+            targetUnit = rm.unit;
+        if (rm?.kgConversionFactor && Number(rm.kgConversionFactor) > 1) {
+            kgFactor = Number(rm.kgConversionFactor);
+        }
+    }
+    else {
+        const prod = await tx.product.findUnique({
+            where: { id: itemId },
+            select: { unit: true },
+        });
+        if (prod?.unit)
+            targetUnit = prod.unit;
+    }
     const openingMov = movements.find((m) => m.referenceType === 'OPENING_STOCK');
     if (!openingMov) {
-        const total = movements.reduce((sum, m) => sum + (Number(m.quantity) || 0), 0);
+        const total = movements.reduce((sum, m) => sum + normalizeMovementQty(Number(m.quantity) || 0, m.unit, targetUnit, kgFactor), 0);
         return new client_1.Prisma.Decimal(Math.round((total + Number.EPSILON) * 100) / 100);
     }
     const openingDateKey = toDateKey(openingMov.createdAt);
-    const prodIds = movements.filter((m) => m.referenceType === 'PRODUCTION' && m.referenceId).map((m) => m.referenceId);
+    const prodIds = movements.filter((m) => (m.referenceType === 'PRODUCTION' || m.referenceType === 'DAILY_PRODUCTION') && m.referenceId).map((m) => m.referenceId);
     const challanIds = movements.filter((m) => m.referenceType === 'DELIVERY_CHALLAN' && m.referenceId).map((m) => m.referenceId);
     const entryIds = movements.filter((m) => m.referenceType === 'MATERIAL_ENTRY' && m.referenceId).map((m) => m.referenceId);
     const breakageIds = movements.filter((m) => m.referenceType === 'MOULD_BREAKAGE' && m.referenceId).map((m) => m.referenceId);
@@ -49,13 +96,17 @@ async function computeSyncedStock(tx, itemType, itemId) {
         breakageIds.length ? tx.mouldBreakage.findMany({ where: { id: { in: breakageIds } }, select: { id: true, breakageDate: true } }) : [],
     ]);
     const refDateMap = new Map();
-    prods.forEach((p) => refDateMap.set(`PRODUCTION:${p.id}`, toDateKey(p.productionDate)));
+    prods.forEach((p) => {
+        const dk = toDateKey(p.productionDate);
+        refDateMap.set(`PRODUCTION:${p.id}`, dk);
+        refDateMap.set(`DAILY_PRODUCTION:${p.id}`, dk);
+    });
     challans.forEach((c) => refDateMap.set(`DELIVERY_CHALLAN:${c.id}`, toDateKey(c.date)));
     entries.forEach((e) => refDateMap.set(`MATERIAL_ENTRY:${e.id}`, toDateKey(e.entryDate)));
     breakages.forEach((b) => refDateMap.set(`MOULD_BREAKAGE:${b.id}`, toDateKey(b.breakageDate)));
     let total = 0;
     for (const m of movements) {
-        const qty = Number(m.quantity) || 0;
+        const qty = normalizeMovementQty(Number(m.quantity) || 0, m.unit, targetUnit, kgFactor);
         if (m.referenceType === 'OPENING_STOCK') {
             total += qty;
             continue;

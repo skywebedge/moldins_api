@@ -4,6 +4,7 @@ import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { syncProductStock } from './daily-production';
 import { syncRawMaterialStock } from './material-entries';
+import { normalizeMovementQty } from '../utils/openingStockHelper';
 
 const router = express.Router();
 
@@ -325,28 +326,48 @@ router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: 
       },
     });
 
-    // 2. Fetch consumption in the last 30 days grouped by material
-    const consumptionMovements = await prisma.stockMovement.findMany({
+    // 2. Fetch all raw material movements for accurate unit-normalized stock & 30-day consumption
+    const allRmMovements = await prisma.stockMovement.findMany({
       where: {
         itemType: StockItemType.RAW_MATERIAL,
-        movementType: {
-          in: [StockMovementType.USAGE, StockMovementType.PRODUCTION_CONSUMPTION],
-        },
-        createdAt: { gte: thirtyDaysAgo },
         deletedAt: null,
+      },
+      select: {
+        itemId: true,
+        movementType: true,
+        quantity: true,
+        unit: true,
+        referenceType: true,
+        createdAt: true,
       },
     });
 
-    // Map materialId -> total consumed (sum of absolute quantities)
+    const rmMap = new Map(rawMaterials.map((rm) => [rm.id, rm]));
+    const liveStockMap = new Map<string, number>();
     const consumedMap = new Map<string, number>();
-    consumptionMovements.forEach((m) => {
-      const current = consumedMap.get(m.itemId) || 0;
-      consumedMap.set(m.itemId, current + Math.abs(Number(m.quantity)));
+
+    allRmMovements.forEach((m) => {
+      const rm = rmMap.get(m.itemId);
+      if (!rm) return;
+      const normQty = normalizeMovementQty(
+        Number(m.quantity) || 0,
+        m.unit,
+        rm.unit,
+        Number(rm.kgConversionFactor || 0)
+      );
+      liveStockMap.set(m.itemId, (liveStockMap.get(m.itemId) || 0) + normQty);
+
+      if (
+        (m.movementType === StockMovementType.USAGE || m.movementType === StockMovementType.PRODUCTION_CONSUMPTION) &&
+        m.createdAt >= thirtyDaysAgo
+      ) {
+        consumedMap.set(m.itemId, (consumedMap.get(m.itemId) || 0) + Math.abs(normQty));
+      }
     });
 
     // 3. Transform and calculate forecast for each material
     const forecastList = rawMaterials.map((rm) => {
-      const stock = Number(rm.currentStock);
+      const stock = Math.round(((liveStockMap.get(rm.id) ?? Number(rm.currentStock)) + Number.EPSILON) * 100) / 100;
       const min = Number(rm.minStock);
       const consumed30Days = consumedMap.get(rm.id) || 0;
       const dailyAvg = consumed30Days / 30;
