@@ -3,6 +3,74 @@ import prisma from '../prisma';
 import { syncProductStock } from '../routes/daily-production';
 import { syncRawMaterialStock } from '../routes/material-entries';
 
+function toDateKey(d: Date | string | null | undefined): string {
+  if (!d) return '';
+  const dt = d instanceof Date ? d : new Date(d);
+  if (Number.isNaN(dt.getTime())) return '';
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Computes synced stock from StockMovement ledger.
+ * If an OPENING_STOCK entry exists, only movements on or after that opening date are added to it.
+ */
+export async function computeSyncedStock(
+  tx: Prisma.TransactionClient,
+  itemType: StockItemType,
+  itemId: string
+): Promise<Prisma.Decimal> {
+  const movements = await tx.stockMovement.findMany({
+    where: { itemType, itemId, deletedAt: null },
+    select: {
+      quantity: true,
+      referenceType: true,
+      referenceId: true,
+      createdAt: true,
+    },
+  });
+
+  const openingMov = movements.find((m) => m.referenceType === 'OPENING_STOCK');
+  if (!openingMov) {
+    const total = movements.reduce((sum, m) => sum + (Number(m.quantity) || 0), 0);
+    return new Prisma.Decimal(Math.round((total + Number.EPSILON) * 100) / 100);
+  }
+
+  const openingDateKey = toDateKey(openingMov.createdAt);
+  const prodIds = movements.filter((m) => m.referenceType === 'PRODUCTION' && m.referenceId).map((m) => m.referenceId!);
+  const challanIds = movements.filter((m) => m.referenceType === 'DELIVERY_CHALLAN' && m.referenceId).map((m) => m.referenceId!);
+  const entryIds = movements.filter((m) => m.referenceType === 'MATERIAL_ENTRY' && m.referenceId).map((m) => m.referenceId!);
+  const breakageIds = movements.filter((m) => m.referenceType === 'MOULD_BREAKAGE' && m.referenceId).map((m) => m.referenceId!);
+
+  const [prods, challans, entries, breakages] = await Promise.all([
+    prodIds.length ? tx.dailyProduction.findMany({ where: { id: { in: prodIds } }, select: { id: true, productionDate: true } }) : [],
+    challanIds.length ? tx.deliveryChallan.findMany({ where: { id: { in: challanIds } }, select: { id: true, date: true } }) : [],
+    entryIds.length ? tx.materialEntry.findMany({ where: { id: { in: entryIds } }, select: { id: true, entryDate: true } }) : [],
+    breakageIds.length ? tx.mouldBreakage.findMany({ where: { id: { in: breakageIds } }, select: { id: true, breakageDate: true } }) : [],
+  ]);
+
+  const refDateMap = new Map<string, string>();
+  prods.forEach((p) => refDateMap.set(`PRODUCTION:${p.id}`, toDateKey(p.productionDate)));
+  challans.forEach((c) => refDateMap.set(`DELIVERY_CHALLAN:${c.id}`, toDateKey(c.date)));
+  entries.forEach((e) => refDateMap.set(`MATERIAL_ENTRY:${e.id}`, toDateKey(e.entryDate)));
+  breakages.forEach((b) => refDateMap.set(`MOULD_BREAKAGE:${b.id}`, toDateKey(b.breakageDate)));
+
+  let total = 0;
+  for (const m of movements) {
+    const qty = Number(m.quantity) || 0;
+    if (m.referenceType === 'OPENING_STOCK') {
+      total += qty;
+      continue;
+    }
+    const refKey = m.referenceType && m.referenceId ? `${m.referenceType}:${m.referenceId}` : '';
+    const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(m.createdAt);
+    if (!openingDateKey || !movDate || movDate >= openingDateKey) {
+      total += qty;
+    }
+  }
+
+  return new Prisma.Decimal(Math.round((total + Number.EPSILON) * 100) / 100);
+}
+
 /**
  * Returns the current OPENING_STOCK ledger sum for a finished product or raw material.
  */
@@ -31,10 +99,14 @@ export async function setOpeningStockMovement(
     unit: string;
     createdBy?: string | null;
     notes?: string;
+    openingDate?: Date | string;
   }
 ): Promise<number> {
-  const { itemType, itemId, openingQty, unit, createdBy, notes } = params;
+  const { itemType, itemId, openingQty, unit, createdBy, notes, openingDate } = params;
   const cleanQty = Math.round((openingQty + Number.EPSILON) * 100) / 100;
+  const resolvedDate = openingDate
+    ? new Date(openingDate)
+    : new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
 
   await tx.stockMovement.deleteMany({
     where: {
@@ -57,7 +129,7 @@ export async function setOpeningStockMovement(
         referenceId: itemId,
         notes: notes || `Initial opening stock (${cleanQty} ${unit})`,
         createdBy: createdBy || 'Factory Manager',
-        createdAt: new Date('2000-01-01T00:00:00.000Z'),
+        createdAt: resolvedDate,
       },
     });
   }

@@ -91,25 +91,46 @@ router.post(
       const data = parsed.data;
       const labour = Number(data.labourCost || 0);
       const material = Number(data.materialCost || 0);
-      const totalAmount = new Prisma.Decimal(labour + material);
+      const totalAmt = labour + material;
+      const totalAmount = new Prisma.Decimal(totalAmt);
 
-      const record = await prisma.factoryMaintenance.create({
-        data: {
-          maintenanceDate: data.maintenanceDate ? new Date(data.maintenanceDate) : new Date(),
-          entryType: data.entryType || 'MAINTENANCE',
-          itemMachine: data.itemMachine,
-          technicianName: data.technicianName || 'Operator',
-          hoursRun: new Prisma.Decimal(Number(data.hoursRun || 0)),
-          workDone: data.workDone || null,
-          materialUsed: data.materialUsed,
-          labourCost: new Prisma.Decimal(labour),
-          materialCost: new Prisma.Decimal(material),
-          totalAmount,
-          paymentMode: data.paymentMode,
-          photoUrl: data.photoUrl,
-          remarks: data.remarks,
-          createdBy: (req as any).user?.name,
-        },
+      const record = await prisma.$transaction(async (tx) => {
+        const created = await tx.factoryMaintenance.create({
+          data: {
+            maintenanceDate: data.maintenanceDate ? new Date(data.maintenanceDate) : new Date(),
+            entryType: data.entryType || 'MAINTENANCE',
+            itemMachine: data.itemMachine,
+            technicianName: data.technicianName || 'Operator',
+            hoursRun: new Prisma.Decimal(Number(data.hoursRun || 0)),
+            workDone: data.workDone || null,
+            materialUsed: data.materialUsed,
+            labourCost: new Prisma.Decimal(labour),
+            materialCost: new Prisma.Decimal(material),
+            totalAmount,
+            paymentMode: data.paymentMode,
+            photoUrl: data.photoUrl,
+            remarks: data.remarks,
+            createdBy: (req as any).user?.name,
+          },
+        });
+
+        if (totalAmt > 0) {
+          const desc = [created.workDone, created.materialUsed, created.remarks].filter(Boolean).join(' | ');
+          await tx.dailyExpense.create({
+            data: {
+              expenseDate: created.maintenanceDate,
+              expenseHead: created.itemMachine,
+              amount: totalAmount,
+              paidBy: created.technicianName || (req as any).user?.name || 'Factory',
+              paymentMode: created.paymentMode,
+              receiptPhotoUrl: created.photoUrl || null,
+              remarks: `[Maintenance:${created.id}]${desc ? ` ${desc}` : ''}`,
+              createdBy: (req as any).user?.name,
+            },
+          });
+        }
+
+        return created;
       });
 
       return res.status(201).json({
@@ -179,9 +200,51 @@ router.put(
         }
       }
 
-      const updated = await prisma.factoryMaintenance.update({
-        where: { id },
-        data: dataToUpdate,
+      const updated = await prisma.$transaction(async (tx) => {
+        const rec = await tx.factoryMaintenance.update({
+          where: { id },
+          data: dataToUpdate,
+        });
+
+        const totalAmt = Number(rec.totalAmount || 0);
+        const linkedExpense = await tx.dailyExpense.findFirst({
+          where: { remarks: { contains: `[Maintenance:${id}]` }, deletedAt: null },
+        });
+        const desc = [rec.workDone, rec.materialUsed, rec.remarks].filter(Boolean).join(' | ');
+
+        if (totalAmt > 0) {
+          if (linkedExpense) {
+            await tx.dailyExpense.update({
+              where: { id: linkedExpense.id },
+              data: {
+                expenseDate: rec.maintenanceDate,
+                expenseHead: rec.itemMachine,
+                amount: rec.totalAmount,
+                paidBy: rec.technicianName || linkedExpense.paidBy,
+                paymentMode: rec.paymentMode,
+                receiptPhotoUrl: rec.photoUrl || null,
+                remarks: `[Maintenance:${id}]${desc ? ` ${desc}` : ''}`,
+              },
+            });
+          } else {
+            await tx.dailyExpense.create({
+              data: {
+                expenseDate: rec.maintenanceDate,
+                expenseHead: rec.itemMachine,
+                amount: rec.totalAmount,
+                paidBy: rec.technicianName || (req as any).user?.name || 'Factory',
+                paymentMode: rec.paymentMode,
+                receiptPhotoUrl: rec.photoUrl || null,
+                remarks: `[Maintenance:${id}]${desc ? ` ${desc}` : ''}`,
+                createdBy: (req as any).user?.name,
+              },
+            });
+          }
+        } else if (linkedExpense) {
+          await tx.dailyExpense.delete({ where: { id: linkedExpense.id } });
+        }
+
+        return rec;
       });
       return res.json({ success: true, data: updated, message: 'मरम्मत रिकॉर्ड अपडेट किया गया' });
     } catch (error: any) {
@@ -198,8 +261,13 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.factoryMaintenance.delete({
-        where: { id },
+      await prisma.$transaction(async (tx) => {
+        await tx.dailyExpense.deleteMany({
+          where: { remarks: { contains: `[Maintenance:${id}]` } },
+        });
+        await tx.factoryMaintenance.delete({
+          where: { id },
+        });
       });
       return res.json({ success: true, message: 'रिकॉर्ड हटाया गया' });
     } catch (error: any) {

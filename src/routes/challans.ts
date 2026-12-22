@@ -20,7 +20,7 @@ const router = express.Router();
 
 const challanVehicleSchema = z.object({
   vehicleType: z.string().default('Tractor'),
-  vehicleNumber: z.string().min(1, 'गाड़ी नंबर आवश्यक है (Vehicle number is required)'),
+  vehicleNumber: z.string().optional().default(''),
   grossWeight: z.union([z.number(), z.string()]).default(0),
   emptyTrolley: z.union([z.number(), z.string()]).default(0),
 });
@@ -57,7 +57,7 @@ const deliveryChallanSchema = z.object({
   latitude: z.union([z.number(), z.string()]).optional().nullable(),
   longitude: z.union([z.number(), z.string()]).optional().nullable(),
   accuracy: z.union([z.number(), z.string()]).optional().nullable(),
-  vehicles: z.array(challanVehicleSchema).min(1, 'कम से कम एक गाड़ी आवश्यक है (At least 1 vehicle required)'),
+  vehicles: z.array(challanVehicleSchema).optional().default([]),
   items: z.array(challanItemSchema).min(1, 'कम से कम एक आइटम आवश्यक है (At least 1 item required)'),
 });
 

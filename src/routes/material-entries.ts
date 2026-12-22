@@ -12,6 +12,7 @@ import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { logAuditNonBlocking } from '../utils/auditHelper';
+import { computeSyncedStock } from '../utils/openingStockHelper';
 
 const router = express.Router();
 
@@ -39,18 +40,7 @@ const materialEntrySchema = z.object({
 
 // Helper: Recompute raw material current stock from StockMovement ledger
 export async function syncRawMaterialStock(tx: Prisma.TransactionClient, rawMaterialId: string) {
-  const sumResult = await tx.stockMovement.aggregate({
-    where: {
-      itemId: rawMaterialId,
-      itemType: StockItemType.RAW_MATERIAL,
-      deletedAt: null,
-    },
-    _sum: {
-      quantity: true,
-    },
-  });
-
-  const totalStock = sumResult._sum.quantity || new Prisma.Decimal(0);
+  const totalStock = await computeSyncedStock(tx, StockItemType.RAW_MATERIAL, rawMaterialId);
 
   await tx.rawMaterial.update({
     where: { id: rawMaterialId },

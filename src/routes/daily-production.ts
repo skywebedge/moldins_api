@@ -14,23 +14,13 @@ import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { syncProductGradeFromProduction } from '../utils/productGradeSync';
 import { invalidateFactoryDashboardCache } from './factory-dashboard';
 import { invalidateCapacityKpisCache } from './production-capacity';
+import { computeSyncedStock } from '../utils/openingStockHelper';
 
 const router = express.Router();
 
 // Helper: Recompute finished product current stock from StockMovement ledger
 export async function syncProductStock(tx: Prisma.TransactionClient, productId: string) {
-  const sumResult = await tx.stockMovement.aggregate({
-    where: {
-      itemId: productId,
-      itemType: StockItemType.FINISHED_PRODUCT,
-      deletedAt: null,
-    },
-    _sum: {
-      quantity: true,
-    },
-  });
-
-  const totalStock = sumResult._sum.quantity || new Prisma.Decimal(0);
+  const totalStock = await computeSyncedStock(tx, StockItemType.FINISHED_PRODUCT, productId);
 
   await tx.product.update({
     where: { id: productId },
