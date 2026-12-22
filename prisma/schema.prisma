@@ -250,6 +250,7 @@ model Product {
   grade           String       @default("M30")
   unit            String       @default("nos")
   sellingPrice    Decimal      @default(0.00) @db.Decimal(12, 2)
+  labourRate      Decimal      @default(0.00) @db.Decimal(10, 2)
   minStock        Decimal      @default(0.00) @db.Decimal(12, 2)
   currentStock    Decimal      @default(0.00) @db.Decimal(15, 2) // Cache calculated from StockMovement
   weightKg        Decimal?     @default(0.00) @db.Decimal(10, 2)
@@ -444,6 +445,8 @@ model MouldBreakage {
   mouldName       String
   mouldCategory   String
   piecesBroken    Decimal      @db.Decimal(10, 2)
+  ratePerPiece    Decimal      @default(0.00) @db.Decimal(10, 2)
+  amount          Decimal      @default(0.00) @db.Decimal(12, 2)
   remarks         String?
 
   createdBy       String?

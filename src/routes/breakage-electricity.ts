@@ -21,6 +21,8 @@ const mouldBreakageSchema = z.object({
   piecesBroken: z.union([z.number(), z.string()]).refine((v) => Number(v) > 0, {
     message: 'टूटे हुए नग शून्य से अधिक होने चाहिए (Broken pieces must be > 0)',
   }),
+  ratePerPiece: z.union([z.number(), z.string()]).optional().default(0),
+  amount: z.union([z.number(), z.string()]).optional(),
   remarks: z.string().optional().nullable(),
   productId: z.string().optional().nullable(),
 });
@@ -118,6 +120,11 @@ router.post(
 
       const data = parsed.data;
       const piecesBroken = new Prisma.Decimal(data.piecesBroken);
+      const ratePerPiece = new Prisma.Decimal(Number(data.ratePerPiece) || 0);
+      const computedAmount =
+        data.amount !== undefined && data.amount !== ''
+          ? new Prisma.Decimal(Number(data.amount) || 0)
+          : piecesBroken.mul(ratePerPiece);
 
       const result = await prisma.$transaction(async (tx) => {
         // 1. Create breakage record
@@ -127,6 +134,8 @@ router.post(
             mouldName: data.mouldName,
             mouldCategory: data.mouldCategory,
             piecesBroken,
+            ratePerPiece,
+            amount: computedAmount,
             remarks: data.remarks,
             createdBy: (req as any).user?.name || 'Factory Manager',
           },
@@ -229,13 +238,31 @@ router.put(
       const b = req.body;
       const bDate = b.breakageDate || b.date;
       const updated = await prisma.$transaction(async (tx) => {
+        const existingRec = await tx.mouldBreakage.findUnique({ where: { id } });
+        const nextPieces =
+          b.piecesBroken !== undefined
+            ? Number(b.piecesBroken) || 0
+            : Number(existingRec?.piecesBroken || 0);
+        const nextRate =
+          b.ratePerPiece !== undefined
+            ? Number(b.ratePerPiece) || 0
+            : Number(existingRec?.ratePerPiece || 0);
+        const nextAmount =
+          b.amount !== undefined && b.amount !== ''
+            ? Number(b.amount) || 0
+            : nextPieces * nextRate;
+
         const rec = await tx.mouldBreakage.update({
           where: { id },
           data: {
             ...(bDate ? { breakageDate: new Date(bDate) } : {}),
             ...(b.mouldName !== undefined ? { mouldName: b.mouldName } : {}),
             ...(b.mouldCategory !== undefined ? { mouldCategory: b.mouldCategory } : {}),
-            ...(b.piecesBroken !== undefined ? { piecesBroken: new Prisma.Decimal(Number(b.piecesBroken) || 0) } : {}),
+            ...(b.piecesBroken !== undefined ? { piecesBroken: new Prisma.Decimal(nextPieces) } : {}),
+            ...(b.ratePerPiece !== undefined ? { ratePerPiece: new Prisma.Decimal(nextRate) } : {}),
+            ...(b.piecesBroken !== undefined || b.ratePerPiece !== undefined || b.amount !== undefined
+              ? { amount: new Prisma.Decimal(nextAmount) }
+              : {}),
             ...(b.remarks !== undefined ? { remarks: b.remarks || null } : {}),
           },
         });

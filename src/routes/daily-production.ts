@@ -106,10 +106,11 @@ async function findApplicableRecipe(productId?: string, grade?: ConcreteGrade) {
     if (productRecipe) return productRecipe;
   }
 
-  // 3. If not found, check generic recipe for this grade
+  // 3. If not found, check generic recipe (unlinked to any specific product) for this grade
   if (grade) {
     const gradeRecipe = await prisma.recipe.findFirst({
       where: {
+        productId: null,
         grade,
         deletedAt: null,
       },
@@ -124,17 +125,8 @@ async function findApplicableRecipe(productId?: string, grade?: ConcreteGrade) {
     if (gradeRecipe) return gradeRecipe;
   }
 
-  // 4. Fallback to any active recipe
-  return await prisma.recipe.findFirst({
-    where: { deletedAt: null },
-    include: {
-      items: {
-        include: {
-          rawMaterial: true,
-        },
-      },
-    },
-  });
+  // 4. Do not fall back to another product's recipe
+  return null;
 }
 
 // GET /api/daily-production/recipe-estimate - Calculate recipe consumption estimate
