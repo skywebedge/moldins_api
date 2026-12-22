@@ -13,10 +13,14 @@ const MISSING_COLUMN_PATCHES = [
     { table: 'parties', column: 'aadharPhotoUrl', definition: 'VARCHAR(191) NULL' },
     { table: 'parties', column: 'panPhotoUrl', definition: 'VARCHAR(191) NULL' },
     { table: 'parties', column: 'bankPassbookPhotoUrl', definition: 'VARCHAR(191) NULL' },
-    // Product weight & media columns
+    // Product weight, labor rate & media columns
     { table: 'products', column: 'weightKg', definition: 'DECIMAL(10, 2) NULL DEFAULT 0.00' },
+    { table: 'products', column: 'labourRate', definition: 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00' },
     { table: 'products', column: 'isFactoryProduct', definition: 'TINYINT(1) NOT NULL DEFAULT 0' },
     { table: 'products', column: 'imageUrl', definition: 'VARCHAR(191) NULL' },
+    // MouldBreakage rate & amount columns
+    { table: 'mould_breakages', column: 'ratePerPiece', definition: 'DECIMAL(10, 2) NOT NULL DEFAULT 0.00' },
+    { table: 'mould_breakages', column: 'amount', definition: 'DECIMAL(12, 2) NOT NULL DEFAULT 0.00' },
     // Recipe variants column
     { table: 'recipes', column: 'variants', definition: 'JSON NULL' },
     // ItemIssue stock link, photo & consumable flag columns
