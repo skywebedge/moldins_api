@@ -78,15 +78,32 @@ router.get(
         where: { deletedAt: null },
       });
 
-      // 5. Aggregate sub-contractor ledger per contractor
-      const subContractorLedgers = await prisma.subContractorLedger.findMany({
-        where: { deletedAt: null, ...dateFilterDate },
-      });
+      // 5. Aggregate sub-contractor ledger, daily production labour, and daily expenses
+      const prodDateFilter = dateFilterDate.date ? { productionDate: dateFilterDate.date } : {};
+      const expDateFilter = dateFilterDate.date ? { expenseDate: dateFilterDate.date } : {};
+      const [subContractorLedgers, dailyProductions, dailyExpenses, paymentTransactions] = await Promise.all([
+        prisma.subContractorLedger.findMany({
+          where: { deletedAt: null, ...dateFilterDate },
+        }),
+        prisma.dailyProduction.findMany({
+          where: { deletedAt: null, subContractLabour: { not: null }, ...prodDateFilter },
+          select: { id: true, productionDate: true, subContractLabour: true, labourAmount: true },
+        }),
+        prisma.dailyExpense.findMany({
+          where: { deletedAt: null, ...expDateFilter },
+          select: { id: true, expenseDate: true, expenseHead: true, amount: true, remarks: true },
+        }),
+        prisma.paymentTransaction.findMany({
+          where: { deletedAt: null, ...dateFilterDate },
+        }),
+      ]);
 
-      // 6. Aggregate factory payment transactions per party
-      const paymentTransactions = await prisma.paymentTransaction.findMany({
-        where: { deletedAt: null, ...dateFilterDate },
-      });
+      const normalizeContractorKey = (raw: string) =>
+        (raw || 'unknown')
+          .toLowerCase()
+          .replace(/\b(labour|labor|thekedaar|thekedar|contractor|mistri|group|company)\b/g, '')
+          .replace(/oo/g, 'u')
+          .replace(/[^a-z0-9]/g, '') || raw.trim().toLowerCase();
 
       const partySummaryList = parties.map((p) => {
         // Inward entries for this party (as supplier)
@@ -97,11 +114,45 @@ router.get(
         const outwardItems = deliveryChallans.filter((c) => c.partyId === p.id);
         const outwardTotal = outwardItems.reduce((sum, c) => sum + Number(c.totalAmount || 0), 0);
 
-        // Sub-contractor labor entries
+        // Sub-contractor labor entries (Manual Ledger + Daily Production + Daily Expense + PaymentTransaction)
         const contractorItems = subContractorLedgers.filter((s) => s.subContractorId === p.id);
-        const contractorWorkTotal = contractorItems.reduce((sum, s) => sum + Number(s.workAmount || 0), 0);
-        const contractorPaidTotal = contractorItems.reduce((sum, s) => sum + Number(s.paidAmount || 0), 0);
-        const contractorBalance = contractorWorkTotal - contractorPaidTotal;
+        const manualWorkTotal = contractorItems.reduce((sum, s) => sum + Number(s.workAmount || 0), 0);
+        const manualPaidTotal = contractorItems.reduce((sum, s) => sum + Number(s.paidAmount || 0), 0);
+
+        let prodWorkTotal = 0;
+        let expPaidTotal = 0;
+        if (p.type === 'SUB_CONTRACTOR') {
+          const pKey = normalizeContractorKey(p.name);
+          for (const prod of dailyProductions) {
+            const lName = (prod.subContractLabour || '').trim();
+            if (!lName || Number(prod.labourAmount || 0) <= 0) continue;
+            if (normalizeContractorKey(lName) !== pKey) continue;
+            const pDateStr = new Date(prod.productionDate).toISOString().split('T')[0];
+            const amt = Number(prod.labourAmount || 0);
+            const alreadyLogged = contractorItems.some(
+              (e) =>
+                new Date(e.date).toISOString().split('T')[0] === pDateStr &&
+                Math.abs(Number(e.workAmount) - amt) < 0.01
+            );
+            if (!alreadyLogged) prodWorkTotal += amt;
+          }
+
+          for (const exp of dailyExpenses) {
+            if ((exp.remarks || '').includes('[SubContractor:')) continue;
+            const headLower = (exp.expenseHead || '').toLowerCase();
+            const remarksLower = (exp.remarks || '').toLowerCase();
+            const pLower = p.name.trim().toLowerCase();
+            if (
+              headLower.includes(pLower) ||
+              remarksLower.includes(pLower) ||
+              normalizeContractorKey(exp.expenseHead || '') === pKey
+            ) {
+              expPaidTotal += Number(exp.amount || 0);
+            }
+          }
+        }
+
+        const contractorWorkTotal = manualWorkTotal + prodWorkTotal;
 
         if (p.type === 'SUB_CONTRACTOR') {
           inwardTotal = contractorWorkTotal;
@@ -130,6 +181,9 @@ router.get(
         const paymentsPaid = partyPayments
           .filter((tx) => tx.type === 'OUTWARD_PAYMENT' || tx.type === 'ADVANCE_GIVEN')
           .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+
+        const contractorPaidTotal = manualPaidTotal + expPaidTotal + paymentsPaid;
+        const contractorBalance = contractorWorkTotal - contractorPaidTotal;
 
         const totalClientReceived = paymentsReceived + cashOutward;
         const computedClientBalance = outwardTotal - totalClientReceived;
