@@ -63,7 +63,7 @@ router.get(
           : {}),
       };
 
-      const [rentals, total] = await Promise.all([
+      const [rentals, total, dailyExpenses, maintenances] = await Promise.all([
         prisma.factoryRental.findMany({
           where,
           orderBy: { rentalDate: 'desc' },
@@ -71,11 +71,49 @@ router.get(
           take: limit,
         }),
         prisma.factoryRental.count({ where }),
+        prisma.dailyExpense.findMany({
+          where: { deletedAt: null },
+          select: { id: true, expenseDate: true, expenseHead: true, amount: true, remarks: true },
+        }),
+        prisma.factoryMaintenance.findMany({
+          where: { deletedAt: null },
+          select: { id: true, maintenanceDate: true, itemMachine: true, totalAmount: true, workDone: true },
+        }),
       ]);
+
+      const dieselExpenses = dailyExpenses.filter((e) => {
+        const text = `${e.expenseHead || ''} ${e.remarks || ''}`.toLowerCase();
+        return text.includes('diesel') || text.includes('डीजल');
+      });
+
+      const enrichedRentals = rentals.map((r) => {
+        const itemKey = (r.itemRented || '').trim().toLowerCase();
+        const dieselAmount = dieselExpenses
+          .filter((e) => {
+            if (!itemKey || itemKey.length < 2) return false;
+            const text = `${e.expenseHead || ''} ${e.remarks || ''}`.toLowerCase();
+            return text.includes(itemKey) || itemKey.includes((e.expenseHead || '').trim().toLowerCase());
+          })
+          .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+        const maintenanceAmount = maintenances
+          .filter((m) => {
+            if (!itemKey || itemKey.length < 2) return false;
+            const mach = (m.itemMachine || '').trim().toLowerCase();
+            return mach && (mach.includes(itemKey) || itemKey.includes(mach));
+          })
+          .reduce((s, m) => s + Number(m.totalAmount || 0), 0);
+
+        return {
+          ...r,
+          dieselAmount,
+          maintenanceAmount,
+        };
+      });
 
       return res.json({
         success: true,
-        data: rentals,
+        data: enrichedRentals,
         total,
         pagination: buildPaginationMeta(page, limit, total),
       });

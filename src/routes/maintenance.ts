@@ -54,7 +54,7 @@ router.get(
           : {}),
       };
 
-      const [records, total] = await Promise.all([
+      const [records, total, existingMachines, dailyExpenses] = await Promise.all([
         prisma.factoryMaintenance.findMany({
           where,
           orderBy: { maintenanceDate: 'desc' },
@@ -62,13 +62,83 @@ router.get(
           take: limit,
         }),
         prisma.factoryMaintenance.count({ where }),
+        prisma.factoryMaintenance.findMany({
+          where: { deletedAt: null },
+          select: { itemMachine: true },
+          distinct: ['itemMachine'],
+        }),
+        prisma.dailyExpense.findMany({
+          where: {
+            deletedAt: null,
+            ...(startDate || endDate
+              ? {
+                  expenseDate: {
+                    ...(startDate ? { gte: new Date(String(startDate)) } : {}),
+                    ...(endDate ? { lte: new Date(String(endDate)) } : {}),
+                  },
+                }
+              : {}),
+          },
+          orderBy: { expenseDate: 'desc' },
+          take: 200,
+        }),
       ]);
+
+      const knownMachines = existingMachines
+        .map((m) => (m.itemMachine || '').trim().toLowerCase())
+        .filter((m) => m.length >= 3);
+
+      const autoExpenseMaint: any[] = [];
+      for (const exp of dailyExpenses) {
+        if ((exp.remarks || '').includes('[Maintenance:')) continue;
+        const headLower = (exp.expenseHead || '').toLowerCase();
+        const remarksLower = (exp.remarks || '').toLowerCase();
+        const combinedText = `${headLower} ${remarksLower}`;
+        const isMaintKeyword =
+          combinedText.includes('maintenance') ||
+          combinedText.includes('repair') ||
+          combinedText.includes('service') ||
+          combinedText.includes('belt') ||
+          combinedText.includes('मरम्मत');
+        const matchedMachine = knownMachines.find((m) => headLower.includes(m) || remarksLower.includes(m));
+        if (!isMaintKeyword && !matchedMachine) continue;
+
+        if (
+          search &&
+          !headLower.includes(String(search).toLowerCase()) &&
+          !remarksLower.includes(String(search).toLowerCase())
+        ) {
+          continue;
+        }
+
+        autoExpenseMaint.push({
+          id: `exp_${exp.id}`,
+          maintenanceDate: exp.expenseDate,
+          entryType: 'MAINTENANCE',
+          itemMachine: exp.expenseHead,
+          technicianName: exp.paidBy,
+          hoursRun: 0,
+          workDone: exp.remarks || exp.expenseHead,
+          materialUsed: null,
+          labourCost: exp.amount,
+          materialCost: 0,
+          totalAmount: exp.amount,
+          paymentMode: exp.paymentMode,
+          photoUrl: exp.receiptPhotoUrl,
+          remarks: exp.remarks ? `${exp.remarks} (From Daily Expense)` : 'Auto-linked from Daily Expense Sheet',
+          isExpenseAuto: true,
+        });
+      }
+
+      const combinedRecords = [...records, ...autoExpenseMaint].sort(
+        (a, b) => new Date(b.maintenanceDate).getTime() - new Date(a.maintenanceDate).getTime()
+      );
 
       return res.json({
         success: true,
-        data: records,
-        total,
-        pagination: buildPaginationMeta(page, limit, total),
+        data: combinedRecords,
+        total: total + autoExpenseMaint.length,
+        pagination: buildPaginationMeta(page, limit, total + autoExpenseMaint.length),
       });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });
