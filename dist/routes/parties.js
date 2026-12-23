@@ -210,6 +210,32 @@ router.put('/:id', auth_1.requireAuth, async (req, res) => {
                 ...(creditLimit !== undefined ? { creditLimit: toDecimalOrZero(creditLimit) } : {}),
             },
         });
+        // Propagate renamed party/contractor across denormalized name columns in the DB
+        if (name !== undefined && existing.name.trim() !== updated.name.trim()) {
+            try {
+                await Promise.all([
+                    prisma_1.default.dailyProduction.updateMany({
+                        where: { subContractLabour: existing.name },
+                        data: { subContractLabour: updated.name },
+                    }),
+                    prisma_1.default.paymentTransaction.updateMany({
+                        where: { partyName: existing.name },
+                        data: { partyName: updated.name },
+                    }),
+                    prisma_1.default.purchaseBill.updateMany({
+                        where: { partyName: existing.name },
+                        data: { partyName: updated.name },
+                    }),
+                    prisma_1.default.gstBill.updateMany({
+                        where: { partyName: existing.name },
+                        data: { partyName: updated.name },
+                    }),
+                ]);
+            }
+            catch (syncErr) {
+                console.error('Non-critical party name propagation error:', syncErr);
+            }
+        }
         // Non-blocking audit log
         try {
             await prisma_1.default.auditLog.create({
