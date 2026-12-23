@@ -257,6 +257,29 @@ router.get(
           });
         }
 
+        // Credit hired tractor/transport owner if tractorOwnerName & freight/transport charges exist
+        const tractorOwner = (c.tractorOwnerName || '').trim();
+        const transportPayable = Number(c.truckRent || 0) + Number(c.transportCharges || 0);
+        if (tractorOwner && transportPayable > 0) {
+          const tAcc = getOrCreateAccount({
+            name: tractorOwner,
+            partyType: 'TRANSPORT',
+          });
+          tAcc.entries.push({
+            id: `${c.id}-tractor-hire`,
+            date: dateStr,
+            sortKey: `${dateStr}T03b-${ts}`,
+            particulars: `Tractor / Transport Hire (Ch. #${c.challanNo}${vehicleNo ? ` • ${vehicleNo}` : ''})`,
+            subText: c.party?.name ? `Party: ${c.party.name}` : undefined,
+            refNo: c.challanNo,
+            source: 'CHALLAN',
+            debit: 0,
+            credit: transportPayable,
+            balance: 0,
+            drCr: 'Cr',
+          });
+        }
+
         if (c.paymentMode === 'CASH' && Number(c.totalAmount || 0) > 0) {
           acc.entries.push({
             id: `${c.id}-cash`,
@@ -400,7 +423,7 @@ router.get(
         });
       }
 
-      // 6. Daily Expense Sheet entries matching any known Party (Supplier/Contractor/Client)
+      // 6. Daily Expense Sheet entries matching any known Party or Transport/Tractor Owner account
       for (const exp of dailyExpenses) {
         if ((exp.remarks || '').includes('[SubContractor:')) continue;
         const amt = Number(exp.amount || 0);
@@ -411,17 +434,25 @@ router.get(
           const pName = p.name.trim().toLowerCase();
           return pName && (headLower.includes(pName) || remarksLower.includes(pName));
         });
-        if (!matchedParty) continue;
+        const matchedAcc = !matchedParty
+          ? Array.from(accountMap.values()).find((a) => {
+              const aName = (a.partyName || '').trim().toLowerCase();
+              return aName.length >= 3 && (headLower.includes(aName) || remarksLower.includes(aName));
+            })
+          : undefined;
+        if (!matchedParty && !matchedAcc) continue;
 
-        const acc = getOrCreateAccount({
-          partyId: matchedParty.id,
-          name: matchedParty.name,
-          nameHindi: matchedParty.nameHindi,
-          partyType: matchedParty.type,
-          phone: matchedParty.phone,
-          address: matchedParty.address,
-          gstin: matchedParty.gstin,
-        });
+        const acc = matchedParty
+          ? getOrCreateAccount({
+              partyId: matchedParty.id,
+              name: matchedParty.name,
+              nameHindi: matchedParty.nameHindi,
+              partyType: matchedParty.type,
+              phone: matchedParty.phone,
+              address: matchedParty.address,
+              gstin: matchedParty.gstin,
+            })
+          : matchedAcc!;
         const dateStr = exp.expenseDate.toISOString().split('T')[0];
         acc.entries.push({
           id: `exp-${exp.id}`,
