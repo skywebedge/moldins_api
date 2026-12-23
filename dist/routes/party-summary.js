@@ -70,10 +70,11 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
         const quotations = await prisma_1.default.quotation.findMany({
             where: { deletedAt: null },
         });
-        // 5. Aggregate sub-contractor ledger, daily production labour, and daily expenses
+        // 5. Aggregate sub-contractor ledger, daily production labour, daily expenses, and cash inward
         const prodDateFilter = dateFilterDate.date ? { productionDate: dateFilterDate.date } : {};
         const expDateFilter = dateFilterDate.date ? { expenseDate: dateFilterDate.date } : {};
-        const [subContractorLedgers, dailyProductions, dailyExpenses, paymentTransactions] = await Promise.all([
+        const cgDateFilter = dateFilterDate.date ? { givenDate: dateFilterDate.date } : {};
+        const [subContractorLedgers, dailyProductions, dailyExpenses, cashGivens, paymentTransactions] = await Promise.all([
             prisma_1.default.subContractorLedger.findMany({
                 where: { deletedAt: null, ...dateFilterDate },
             }),
@@ -84,6 +85,10 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             prisma_1.default.dailyExpense.findMany({
                 where: { deletedAt: null, ...expDateFilter },
                 select: { id: true, expenseDate: true, expenseHead: true, amount: true, remarks: true },
+            }),
+            prisma_1.default.cashGiven.findMany({
+                where: { deletedAt: null, ...cgDateFilter },
+                select: { id: true, givenDate: true, personName: true, amount: true },
             }),
             prisma_1.default.paymentTransaction.findMany({
                 where: { deletedAt: null, ...dateFilterDate },
@@ -149,15 +154,34 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             // Quotations count
             const partyQuotes = quotations.filter((q) => q.partyId === p.id);
             const quotedTotal = partyQuotes.reduce((sum, q) => sum + Number(q.totalAmount || 0), 0);
-            // Factory payment transactions matching this party name
+            // Factory payment transactions + Daily Expense / Cash Inward matching this party name
             const partyNorm = p.name.trim().toLowerCase();
             const partyPayments = paymentTransactions.filter((tx) => (tx.partyName || '').trim().toLowerCase() === partyNorm);
+            const cashInwardForClient = p.type === 'CLIENT'
+                ? cashGivens
+                    .filter((cg) => {
+                    const src = (cg.personName || '').trim().toLowerCase();
+                    return src && partyNorm && (src.includes(partyNorm) || partyNorm.includes(src));
+                })
+                    .reduce((sum, cg) => sum + Number(cg.amount || 0), 0)
+                : 0;
+            const expensePaidForSupplier = p.type === 'SUPPLIER'
+                ? dailyExpenses
+                    .filter((exp) => {
+                    if ((exp.remarks || '').includes('[SubContractor:'))
+                        return false;
+                    const h = (exp.expenseHead || '').trim().toLowerCase();
+                    const r = (exp.remarks || '').trim().toLowerCase();
+                    return partyNorm && (h.includes(partyNorm) || r.includes(partyNorm));
+                })
+                    .reduce((sum, exp) => sum + Number(exp.amount || 0), 0)
+                : 0;
             const paymentsReceived = partyPayments
                 .filter((tx) => tx.type === 'INWARD_RECEIPT' || tx.type === 'ADVANCE_RECEIVED')
-                .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+                .reduce((sum, tx) => sum + Number(tx.amount || 0), 0) + cashInwardForClient;
             const paymentsPaid = partyPayments
                 .filter((tx) => tx.type === 'OUTWARD_PAYMENT' || tx.type === 'ADVANCE_GIVEN')
-                .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+                .reduce((sum, tx) => sum + Number(tx.amount || 0), 0) + expensePaidForSupplier;
             const contractorPaidTotal = manualPaidTotal + expPaidTotal + paymentsPaid;
             const contractorBalance = contractorWorkTotal - contractorPaidTotal;
             const totalClientReceived = paymentsReceived + cashOutward;
