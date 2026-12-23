@@ -27,7 +27,11 @@ async function loadReferenceDateMap() {
         prisma_1.default.mouldBreakage.findMany({ where: { deletedAt: null }, select: { id: true, breakageDate: true } }),
     ]);
     const map = new Map();
-    productions.forEach((p) => map.set(`PRODUCTION:${p.id}`, toDateKey(p.productionDate)));
+    productions.forEach((p) => {
+        const dk = toDateKey(p.productionDate);
+        map.set(`PRODUCTION:${p.id}`, dk);
+        map.set(`DAILY_PRODUCTION:${p.id}`, dk);
+    });
     challans.forEach((c) => map.set(`DELIVERY_CHALLAN:${c.id}`, toDateKey(c.date)));
     materialEntries.forEach((e) => map.set(`MATERIAL_ENTRY:${e.id}`, toDateKey(e.entryDate)));
     breakages.forEach((b) => map.set(`MOULD_BREAKAGE:${b.id}`, toDateKey(b.breakageDate)));
@@ -55,6 +59,7 @@ router.get('/register', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
                     itemId: true,
                     movementType: true,
                     quantity: true,
+                    unit: true,
                     referenceType: true,
                     referenceId: true,
                     createdAt: true,
@@ -62,6 +67,8 @@ router.get('/register', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
             }),
             loadReferenceDateMap(),
         ]);
+        const prodUnitMap = new Map(products.map((p) => [p.id, p.unit]));
+        const rmUnitMap = new Map(rawMaterials.map((m) => [m.id, { unit: m.unit, factor: Number(m.kgConversionFactor || 0) }]));
         const prodStats = new Map();
         const rmStats = new Map();
         const getAcc = (map, id) => {
@@ -84,7 +91,12 @@ router.get('/register', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
             const targetMap = mov.itemType === client_1.StockItemType.FINISHED_PRODUCT ? prodStats : rmStats;
             const openingDateMap = mov.itemType === client_1.StockItemType.FINISHED_PRODUCT ? prodOpeningDates : rmOpeningDates;
             const acc = getAcc(targetMap, mov.itemId);
-            const qty = Number(mov.quantity) || 0;
+            const rawQty = Number(mov.quantity) || 0;
+            const rmMeta = mov.itemType === client_1.StockItemType.RAW_MATERIAL ? rmUnitMap.get(mov.itemId) : undefined;
+            const targetUnit = mov.itemType === client_1.StockItemType.FINISHED_PRODUCT
+                ? prodUnitMap.get(mov.itemId) || 'nos'
+                : rmMeta?.unit || 'KG';
+            const qty = (0, openingStockHelper_1.normalizeMovementQty)(rawQty, mov.unit, targetUnit, rmMeta?.factor);
             const isOpeningEntry = mov.referenceType === 'OPENING_STOCK';
             const refKey = mov.referenceType && mov.referenceId ? `${mov.referenceType}:${mov.referenceId}` : '';
             const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(mov.createdAt);
@@ -123,9 +135,8 @@ router.get('/register', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
                 breakage: 0,
                 totalAllMovements: 0,
             };
-            const liveStock = Number(p.currentStock) || 0;
-            const baselineOffset = liveStock - acc.totalAllMovements;
-            const openingStock = round2(acc.opening + baselineOffset);
+            const liveStock = round2(acc.totalAllMovements);
+            const openingStock = round2(acc.opening);
             const inwardQty = round2(acc.inward);
             const outwardQty = round2(acc.outward);
             const closingStock = round2(openingStock + inwardQty - outwardQty);
@@ -152,9 +163,8 @@ router.get('/register', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
                 breakage: 0,
                 totalAllMovements: 0,
             };
-            const liveStock = Number(m.currentStock) || 0;
-            const baselineOffset = liveStock - acc.totalAllMovements;
-            const openingStock = round2(acc.opening + baselineOffset);
+            const liveStock = round2(acc.totalAllMovements);
+            const openingStock = round2(acc.opening);
             const inwardQty = round2(acc.inward);
             const outwardQty = round2(acc.outward);
             const closingStock = round2(openingStock + inwardQty - outwardQty);
@@ -299,20 +309,30 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 },
             },
         });
-        // 2. Fetch all raw material movements for accurate unit-normalized stock & 30-day consumption
-        const allRmMovements = await prisma_1.default.stockMovement.findMany({
-            where: {
-                itemType: client_1.StockItemType.RAW_MATERIAL,
-                deletedAt: null,
-            },
-            select: {
-                itemId: true,
-                movementType: true,
-                quantity: true,
-                unit: true,
-                referenceType: true,
-                createdAt: true,
-            },
+        // 2. Fetch all raw material movements for accurate unit-normalized & opening-date-aware stock + 30-day consumption
+        const [allRmMovements, refDateMap] = await Promise.all([
+            prisma_1.default.stockMovement.findMany({
+                where: {
+                    itemType: client_1.StockItemType.RAW_MATERIAL,
+                    deletedAt: null,
+                },
+                select: {
+                    itemId: true,
+                    movementType: true,
+                    quantity: true,
+                    unit: true,
+                    referenceType: true,
+                    referenceId: true,
+                    createdAt: true,
+                },
+            }),
+            loadReferenceDateMap(),
+        ]);
+        const rmOpeningDates = new Map();
+        allRmMovements.forEach((m) => {
+            if (m.referenceType === 'OPENING_STOCK') {
+                rmOpeningDates.set(m.itemId, toDateKey(m.createdAt));
+            }
         });
         const rmMap = new Map(rawMaterials.map((rm) => [rm.id, rm]));
         const liveStockMap = new Map();
@@ -321,6 +341,13 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             const rm = rmMap.get(m.itemId);
             if (!rm)
                 return;
+            const isOpening = m.referenceType === 'OPENING_STOCK';
+            const refKey = m.referenceType && m.referenceId ? `${m.referenceType}:${m.referenceId}` : '';
+            const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(m.createdAt);
+            const openDate = rmOpeningDates.get(m.itemId);
+            if (!isOpening && openDate && movDate && movDate < openDate) {
+                return;
+            }
             const normQty = (0, openingStockHelper_1.normalizeMovementQty)(Number(m.quantity) || 0, m.unit, rm.unit, Number(rm.kgConversionFactor || 0));
             liveStockMap.set(m.itemId, (liveStockMap.get(m.itemId) || 0) + normQty);
             if ((m.movementType === client_1.StockMovementType.USAGE || m.movementType === client_1.StockMovementType.PRODUCTION_CONSUMPTION) &&
