@@ -7,9 +7,9 @@ import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 const router = Router();
 
 const gstBillSchema = z.object({
-  invoiceNo: z.string().min(1),
-  invoiceDate: z.string().min(1),
-  partyName: z.string().min(1),
+  invoiceNo: z.string().optional().default(() => `INV-${Date.now().toString().slice(-6)}`).transform((v) => v?.trim() || `INV-${Date.now().toString().slice(-6)}`),
+  invoiceDate: z.string().optional().default(() => new Date().toISOString().split('T')[0]).transform((v) => v?.trim() || new Date().toISOString().split('T')[0]),
+  partyName: z.string().optional().default('Walk-in / Cash Party').transform((v) => v?.trim() || 'Walk-in / Cash Party'),
   billFromName: z.string().optional().nullable(),
   billFromGstin: z.string().optional().nullable(),
   billFromAddress: z.string().optional().nullable(),
@@ -22,10 +22,10 @@ const gstBillSchema = z.object({
   quantity: z.union([z.number(), z.string()]).optional().nullable(),
   unit: z.string().optional().nullable(),
   unitRate: z.union([z.number(), z.string()]).optional().nullable(),
-  taxableAmount: z.union([z.number(), z.string()]).transform((v) => Number(v)),
-  gstRate: z.union([z.number(), z.string()]).transform((v) => Number(v)).default(18),
-  gstAmount: z.union([z.number(), z.string()]).transform((v) => Number(v)),
-  totalAmount: z.union([z.number(), z.string()]).transform((v) => Number(v)),
+  taxableAmount: z.union([z.number(), z.string()]).optional().default(0).transform((v) => Number(v) || 0),
+  gstRate: z.union([z.number(), z.string()]).optional().default(18).transform((v) => Number(v) || 0),
+  gstAmount: z.union([z.number(), z.string()]).optional().default(0).transform((v) => Number(v) || 0),
+  totalAmount: z.union([z.number(), z.string()]).optional().default(0).transform((v) => Number(v) || 0),
   paymentMode: z.string().default('BANK'),
   hsnCode: z.string().optional().nullable(),
   vehicleNo: z.string().optional().nullable(),

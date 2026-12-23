@@ -10,9 +10,9 @@ const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const router = (0, express_1.Router)();
 const gstBillSchema = zod_1.z.object({
-    invoiceNo: zod_1.z.string().min(1),
-    invoiceDate: zod_1.z.string().min(1),
-    partyName: zod_1.z.string().min(1),
+    invoiceNo: zod_1.z.string().optional().default(() => `INV-${Date.now().toString().slice(-6)}`).transform((v) => v?.trim() || `INV-${Date.now().toString().slice(-6)}`),
+    invoiceDate: zod_1.z.string().optional().default(() => new Date().toISOString().split('T')[0]).transform((v) => v?.trim() || new Date().toISOString().split('T')[0]),
+    partyName: zod_1.z.string().optional().default('Walk-in / Cash Party').transform((v) => v?.trim() || 'Walk-in / Cash Party'),
     billFromName: zod_1.z.string().optional().nullable(),
     billFromGstin: zod_1.z.string().optional().nullable(),
     billFromAddress: zod_1.z.string().optional().nullable(),
@@ -25,10 +25,10 @@ const gstBillSchema = zod_1.z.object({
     quantity: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
     unit: zod_1.z.string().optional().nullable(),
     unitRate: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().nullable(),
-    taxableAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).transform((v) => Number(v)),
-    gstRate: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).transform((v) => Number(v)).default(18),
-    gstAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).transform((v) => Number(v)),
-    totalAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).transform((v) => Number(v)),
+    taxableAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().default(0).transform((v) => Number(v) || 0),
+    gstRate: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().default(18).transform((v) => Number(v) || 0),
+    gstAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().default(0).transform((v) => Number(v) || 0),
+    totalAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().default(0).transform((v) => Number(v) || 0),
     paymentMode: zod_1.z.string().default('BANK'),
     hsnCode: zod_1.z.string().optional().nullable(),
     vehicleNo: zod_1.z.string().optional().nullable(),
