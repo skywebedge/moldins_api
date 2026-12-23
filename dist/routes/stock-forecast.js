@@ -350,8 +350,9 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             }
             const normQty = (0, openingStockHelper_1.normalizeMovementQty)(Number(m.quantity) || 0, m.unit, rm.unit, Number(rm.kgConversionFactor || 0));
             liveStockMap.set(m.itemId, (liveStockMap.get(m.itemId) || 0) + normQty);
+            const thirtyDaysAgoKey = toDateKey(thirtyDaysAgo);
             if ((m.movementType === client_1.StockMovementType.USAGE || m.movementType === client_1.StockMovementType.PRODUCTION_CONSUMPTION) &&
-                m.createdAt >= thirtyDaysAgo) {
+                movDate >= thirtyDaysAgoKey) {
                 consumedMap.set(m.itemId, (consumedMap.get(m.itemId) || 0) + Math.abs(normQty));
             }
         });

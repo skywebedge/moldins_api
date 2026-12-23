@@ -9,6 +9,7 @@ const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const productGradeSync_1 = require("../utils/productGradeSync");
+const openingStockHelper_1 = require("../utils/openingStockHelper");
 const router = express_1.default.Router();
 // Helper: Calculate date range based on period param
 function normalizeName(str) {
@@ -145,6 +146,8 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                                             unit: true,
                                             currentStock: true,
                                             avgPurchaseRate: true,
+                                            kgConversionFactor: true,
+                                            category: { select: { name: true } },
                                         },
                                     },
                                 },
@@ -166,6 +169,8 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                                     unit: true,
                                     currentStock: true,
                                     avgPurchaseRate: true,
+                                    kgConversionFactor: true,
+                                    category: { select: { name: true } },
                                 },
                             },
                         },
@@ -181,6 +186,8 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                     unit: true,
                     currentStock: true,
                     avgPurchaseRate: true,
+                    kgConversionFactor: true,
+                    category: { select: { name: true } },
                 },
             }),
         ]);
@@ -194,21 +201,10 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
             ? products.filter((p) => (latestGradeMap.get(p.id) || p.grade).toLowerCase().includes(gradeFilter.toLowerCase()))
             : products;
         const productYieldList = filteredProducts.map((product) => {
-            // Find best applicable recipe: first product-specific, then name-matching
-            let recipe = product.recipes && product.recipes.length > 0 ? product.recipes[0] : null;
-            if (!recipe) {
-                const normProd = normalizeName(product.name);
-                recipe =
-                    allRecipes.find((r) => {
-                        if (r.productId === product.id)
-                            return true;
-                        const normRec = normalizeName(r.name);
-                        return ((normProd && normRec && (normRec.includes(normProd) || normProd.includes(normRec))) ||
-                            (normProd.includes('ishape60') && normRec.includes('ishape60')) ||
-                            (normProd.includes('ishape80') && normRec.includes('ishape80')) ||
-                            (normProd.includes('zigzag') && normRec.includes('zigzag')));
-                    }) || null;
-            }
+            // Strict recipe lookup: only recipes explicitly linked to this product
+            const recipe = (product.recipes && product.recipes.length > 0 ? product.recipes[0] : null) ||
+                allRecipes.find((r) => r.productId === product.id) ||
+                null;
             const hasRecipe = Boolean(recipe && recipe.items && recipe.items.length > 0);
             const targetUnit = recipe ? Number(recipe.targetUnit) || 1 : 1;
             let expectedFromInwardMin = hasRecipe ? Infinity : 0;
@@ -220,16 +216,20 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
             let totalMaterialCostPerPiece = 0;
             const materialsBreakdown = (recipe?.items || []).map((item) => {
                 const rm = rawMaterialMap.get(item.rawMaterialId) || item.rawMaterial;
-                const consumptionPerPiece = (Number(item.quantity) || 0) / targetUnit;
+                const rmUnit = rm?.unit || item.unit || 'KG';
+                const kgFactor = Number(rm?.kgConversionFactor || 0);
+                const normalizedBatchQty = (0, openingStockHelper_1.normalizeMovementQty)(Number(item.quantity) || 0, item.unit, rmUnit, kgFactor);
+                const consumptionPerPiece = normalizedBatchQty / targetUnit;
                 const currentStock = Number(rm?.currentStock) || 0;
+                const positiveStock = Math.max(0, currentStock);
                 const inwardInfo = inwardMap.get(item.rawMaterialId) || { totalQty: 0, entriesCount: 0 };
-                const inwardQty = inwardInfo.totalQty;
-                const totalQty = currentStock + inwardQty;
+                const inwardQty = Math.max(0, inwardInfo.totalQty);
+                const totalQty = Math.max(0, currentStock + inwardQty);
                 const rate = Number(rm?.avgPurchaseRate) || 0;
                 totalMaterialCostPerPiece += consumptionPerPiece * rate;
-                const piecesFromInward = consumptionPerPiece > 0 ? Math.floor(inwardQty / consumptionPerPiece) : 0;
-                const piecesFromStock = consumptionPerPiece > 0 ? Math.floor(currentStock / consumptionPerPiece) : 0;
-                const piecesFromTotal = consumptionPerPiece > 0 ? Math.floor(totalQty / consumptionPerPiece) : 0;
+                const piecesFromInward = consumptionPerPiece > 0 ? Math.max(0, Math.floor(inwardQty / consumptionPerPiece)) : 0;
+                const piecesFromStock = consumptionPerPiece > 0 ? Math.max(0, Math.floor(positiveStock / consumptionPerPiece)) : 0;
+                const piecesFromTotal = consumptionPerPiece > 0 ? Math.max(0, Math.floor(totalQty / consumptionPerPiece)) : 0;
                 if (piecesFromInward < expectedFromInwardMin) {
                     expectedFromInwardMin = piecesFromInward;
                 }
@@ -239,8 +239,11 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                 if (piecesFromTotal < expectedFromTotalMin) {
                     expectedFromTotalMin = piecesFromTotal;
                 }
+                const catName = (rm?.category?.name || '').toLowerCase();
                 const isCement = (rm?.name || '').toLowerCase().includes('cement') ||
-                    (rm?.nameHindi || '').includes('सीमेंट');
+                    (rm?.name || '').toLowerCase().includes('opc') ||
+                    (rm?.nameHindi || '').includes('सीमेंट') ||
+                    catName.includes('cement');
                 if (isCement) {
                     cementYieldInward = piecesFromInward;
                     cementYieldStock = piecesFromStock;
@@ -277,11 +280,9 @@ router.get('/summary', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                 }
             });
             const actualPiecesProduced = producedMap.get(product.id) || 0;
-            // Benchmark calculation:
-            // Stock benchmark: how many pieces can be produced from current warehouse stock
-            const stockBenchmark = cementYieldStock > 0 ? cementYieldStock : expectedFromStockMin;
-            // Inward benchmark: how many pieces from inward raw material batches
-            const inwardBenchmark = cementYieldInward > 0 ? cementYieldInward : expectedFromInwardMin;
+            // Benchmark calculation: limiting ingredient across the full recipe
+            const stockBenchmark = expectedFromStockMin;
+            const inwardBenchmark = expectedFromInwardMin;
             // If period is 'all', benchmark is the total available / current warehouse stock
             // For 'today', '7days', '30days': if inward delivery arrived, use inward benchmark;
             // if no inward arrived in that period, show pieces possible from current stock so it's workable!
@@ -444,20 +445,7 @@ router.post('/simulate', auth_1.requireAuth, (0, auth_1.requirePermission)('canA
         }
         const simGradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)([product.id]);
         const resolvedProdGrade = simGradeMap.get(product.id) || product.grade;
-        let recipe = product.recipes[0];
-        if (!recipe) {
-            // Fallback to grade recipe
-            recipe = (await prisma_1.default.recipe.findFirst({
-                where: { grade: resolvedProdGrade, deletedAt: null },
-                include: {
-                    items: {
-                        include: {
-                            rawMaterial: true,
-                        },
-                    },
-                },
-            }));
-        }
+        const recipe = product.recipes[0] || null;
         if (!recipe || !recipe.items || recipe.items.length === 0) {
             return res.status(400).json({
                 success: false,
@@ -472,12 +460,14 @@ router.post('/simulate', auth_1.requireAuth, (0, auth_1.requirePermission)('canA
                 message: 'Selected raw material is not an ingredient in this product recipe.',
             });
         }
-        const primaryConsumptionPerPiece = Number(primaryItem.quantity) / targetUnit;
-        const expectedPieces = Math.floor(inputQty / primaryConsumptionPerPiece);
+        const primaryNormalizedBatch = (0, openingStockHelper_1.normalizeMovementQty)(Number(primaryItem.quantity) || 0, primaryItem.unit, primaryItem.rawMaterial.unit, Number(primaryItem.rawMaterial.kgConversionFactor || 0));
+        const primaryConsumptionPerPiece = primaryNormalizedBatch / targetUnit;
+        const expectedPieces = primaryConsumptionPerPiece > 0 ? Math.floor(inputQty / primaryConsumptionPerPiece) : 0;
         // Calculate companion materials needed for these expected pieces
         let totalBatchCost = 0;
         const companionMaterials = recipe.items.map((item) => {
-            const consumptionPerPiece = Number(item.quantity) / targetUnit;
+            const normalizedBatch = (0, openingStockHelper_1.normalizeMovementQty)(Number(item.quantity) || 0, item.unit, item.rawMaterial.unit, Number(item.rawMaterial.kgConversionFactor || 0));
+            const consumptionPerPiece = normalizedBatch / targetUnit;
             const requiredTotalQty = Number((expectedPieces * consumptionPerPiece).toFixed(2));
             const rate = Number(item.rawMaterial.avgPurchaseRate) || 0;
             const itemCost = Number((requiredTotalQty * rate).toFixed(2));

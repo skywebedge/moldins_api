@@ -390,9 +390,10 @@ router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: 
       );
       liveStockMap.set(m.itemId, (liveStockMap.get(m.itemId) || 0) + normQty);
 
+      const thirtyDaysAgoKey = toDateKey(thirtyDaysAgo);
       if (
         (m.movementType === StockMovementType.USAGE || m.movementType === StockMovementType.PRODUCTION_CONSUMPTION) &&
-        m.createdAt >= thirtyDaysAgo
+        movDate >= thirtyDaysAgoKey
       ) {
         consumedMap.set(m.itemId, (consumedMap.get(m.itemId) || 0) + Math.abs(normQty));
       }
