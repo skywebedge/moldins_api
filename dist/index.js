@@ -194,8 +194,9 @@ app.use((_req, res, next) => {
     };
     next();
 });
-// Serve static uploads
+// Serve static uploads (both /uploads and /api/uploads so reverse proxies routing /api/* always serve images)
 app.use('/uploads', express_1.default.static(upload_1.uploadsDir));
+app.use('/api/uploads', express_1.default.static(upload_1.uploadsDir));
 // Health check endpoint verifying MySQL2 pool and Prisma connectivity
 app.get('/api/health', async (_req, res) => {
     const startTime = Date.now();
