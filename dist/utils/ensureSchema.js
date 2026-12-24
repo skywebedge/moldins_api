@@ -251,6 +251,14 @@ async function ensureSchema() {
                 }
             }
         }
+        if (existingTables.has('purchase_bills') && existingColumns.has('purchase_bills.photourl')) {
+            try {
+                await db_1.default.query('ALTER TABLE `purchase_bills` MODIFY COLUMN `photoUrl` TEXT NULL');
+            }
+            catch {
+                // Ignore if already TEXT or lacks alter permission
+            }
+        }
         if (appliedPatches > 0) {
             console.log(`[SchemaSync] Applied ${appliedPatches} schema patch(es) to ${dbName}.`);
         }
