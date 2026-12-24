@@ -142,7 +142,7 @@ async function setOpeningStockMovement(tx, params) {
     const cleanQty = Math.round((openingQty + Number.EPSILON) * 100) / 100;
     const resolvedDate = openingDate
         ? new Date(openingDate)
-        : new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+        : new Date('2000-01-01T00:00:00.000Z');
     await tx.stockMovement.deleteMany({
         where: {
             itemType,
