@@ -971,6 +971,32 @@ router.put(
 );
 
 router.delete(
+  '/contractor-name',
+  requireAuth,
+  requirePermission('canManageProduction'),
+  async (req: Request, res: Response) => {
+    try {
+      const name = String(req.query.name || req.body?.name || '').trim();
+      if (!name) {
+        return res.status(400).json({ success: false, message: 'Contractor name is required.' });
+      }
+      const result = await prisma.dailyProduction.updateMany({
+        where: { subContractLabour: name },
+        data: { subContractLabour: null },
+      });
+      return res.json({
+        success: true,
+        message: 'Contractor name removed from production records.',
+        updatedCount: result.count,
+      });
+    } catch (error: any) {
+      console.error('Error removing contractor name from production:', error);
+      return res.status(500).json({ success: false, message: 'Failed to remove contractor name.' });
+    }
+  }
+);
+
+router.delete(
   '/:id',
   requireAuth,
   requirePermission('canManageProduction'),

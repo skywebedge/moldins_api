@@ -290,6 +290,18 @@ router.delete('/:id', auth_1.requireAuth, async (req, res) => {
                 data: { deletedAt: new Date() },
             });
         }
+        // Clear denormalized contractor name from daily_productions so deleted contractors don't reappear in dropdowns
+        if (existing.type === 'SUB_CONTRACTOR') {
+            try {
+                await prisma_1.default.dailyProduction.updateMany({
+                    where: { subContractLabour: existing.name },
+                    data: { subContractLabour: null },
+                });
+            }
+            catch (syncErr) {
+                console.error('Non-critical error clearing deleted contractor from dailyProduction:', syncErr);
+            }
+        }
         // Non-blocking audit log
         try {
             await prisma_1.default.auditLog.create({

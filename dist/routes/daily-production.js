@@ -888,6 +888,27 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageP
         });
     }
 });
+router.delete('/contractor-name', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageProduction'), async (req, res) => {
+    try {
+        const name = String(req.query.name || req.body?.name || '').trim();
+        if (!name) {
+            return res.status(400).json({ success: false, message: 'Contractor name is required.' });
+        }
+        const result = await prisma_1.default.dailyProduction.updateMany({
+            where: { subContractLabour: name },
+            data: { subContractLabour: null },
+        });
+        return res.json({
+            success: true,
+            message: 'Contractor name removed from production records.',
+            updatedCount: result.count,
+        });
+    }
+    catch (error) {
+        console.error('Error removing contractor name from production:', error);
+        return res.status(500).json({ success: false, message: 'Failed to remove contractor name.' });
+    }
+});
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageProduction'), async (req, res) => {
     try {
         const { id } = req.params;
