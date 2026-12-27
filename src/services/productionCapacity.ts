@@ -152,7 +152,7 @@ export async function calculateProductionCapacity(
 
   for (const item of recipe.items) {
     const rm = item.rawMaterial;
-    if (!rm) continue;
+    if (!rm || rm.deletedAt) continue;
 
     const currentStock = Math.max(0, Number(rm.currentStock || 0));
     // Normalize per piece consumption based on recipe targetUnit (batch size)
@@ -160,12 +160,18 @@ export async function calculateProductionCapacity(
 
     // Effective qty per piece = Recipe qty x (1 + wastage% / 100)
     const effectiveQtyPerPiece = baseRecipeQty * (1 + wastagePct / 100);
+    if (effectiveQtyPerPiece <= 0) continue;
 
     // Possible pieces per material = Current stock / Effective qty per piece
-    const piecesPossible =
-      effectiveQtyPerPiece > 0 ? Math.floor(currentStock / effectiveQtyPerPiece) : 0;
+    const piecesPossible = Math.floor(currentStock / effectiveQtyPerPiece);
 
-    if (piecesPossible < minPossible) {
+    if (
+      piecesPossible < minPossible ||
+      (piecesPossible === minPossible &&
+        limitingMat &&
+        effectiveQtyPerPiece >
+          (materials.find((m) => m.materialId === limitingMat!.id)?.effectiveQtyPerPiece || 0))
+    ) {
       minPossible = piecesPossible;
       limitingMat = {
         id: rm.id,

@@ -13,8 +13,22 @@ import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { logAuditNonBlocking } from '../utils/auditHelper';
 import { computeSyncedStock } from '../utils/openingStockHelper';
+import { invalidateFactoryDashboardCache } from './factory-dashboard';
+import { invalidateCapacityKpisCache } from './production-capacity';
 
 const router = express.Router();
+
+router.use((req, res, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        invalidateFactoryDashboardCache();
+        invalidateCapacityKpisCache();
+      }
+    });
+  }
+  next();
+});
 
 const materialEntrySchema = z.object({
   entryType: z.nativeEnum(MaterialEntryType).default(MaterialEntryType.INWARD),

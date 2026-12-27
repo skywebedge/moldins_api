@@ -15,8 +15,22 @@ import { syncProductStock } from './daily-production';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { getLatestProductionGradeMap, applyGradeMapToLineItems } from '../utils/productGradeSync';
 import { nextSequentialNumber } from '../utils/deleteHelper';
+import { invalidateFactoryDashboardCache } from './factory-dashboard';
+import { invalidateCapacityKpisCache } from './production-capacity';
 
 const router = express.Router();
+
+router.use((req, res, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        invalidateFactoryDashboardCache();
+        invalidateCapacityKpisCache();
+      }
+    });
+  }
+  next();
+});
 
 const challanVehicleSchema = z.object({
   vehicleType: z.string().default('Tractor'),

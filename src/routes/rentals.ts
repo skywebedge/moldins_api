@@ -11,14 +11,14 @@ const router = express.Router();
 const rentalSchema = z.object({
   rentalDate: z.string().optional(),
   itemRented: z.string().min(1, 'किराए पर ली/दी गई वस्तु का नाम आवश्यक है (Item name is required)'),
-  ratePerDay: z.union([z.number(), z.string()]).refine((v) => Number(v) > 0, {
-    message: 'प्रति दिन / प्रति घंटा दर शून्य से अधिक होनी चाहिए',
+  ratePerDay: z.union([z.number(), z.string()]).refine((v) => Number(v) >= 0, {
+    message: 'दर शून्य या उससे अधिक होनी चाहिए',
   }),
   fromDate: z.string().min(1, 'प्रारंभ दिनांक आवश्यक है (From date is required)'),
   toDate: z.string().min(1, 'अंतिम दिनांक आवश्यक है (To date is required)'),
   totalDays: z.union([z.number(), z.string()]).optional(),
   totalAmount: z.union([z.number(), z.string()]).optional(),
-  billingType: z.enum(['DAILY', 'HOURLY']).optional(),
+  billingType: z.enum(['DAILY', 'HOURLY', 'IN_HOUSE_TIMING']).optional(),
   paymentMode: paymentModeField(PaymentMode.CASH),
   photoUrl: z.string().optional().nullable(),
   remarks: z.string().optional().nullable(),
@@ -140,10 +140,13 @@ router.post(
       const finalDays = data.totalDays !== undefined && Number(data.totalDays) > 0
         ? Number(data.totalDays)
         : calculatedDays;
-      const rate = Number(data.ratePerDay);
-      const totalAmount = data.totalAmount !== undefined && Number(data.totalAmount) > 0
-        ? new Prisma.Decimal(Number(data.totalAmount))
-        : new Prisma.Decimal(finalDays * rate);
+      const rate = Number(data.ratePerDay || 0);
+      const totalAmount =
+        data.billingType === 'IN_HOUSE_TIMING'
+          ? new Prisma.Decimal(Number(data.totalAmount || 0))
+          : data.totalAmount !== undefined && Number(data.totalAmount) > 0
+          ? new Prisma.Decimal(Number(data.totalAmount))
+          : new Prisma.Decimal(finalDays * rate);
 
       const rental = await prisma.factoryRental.create({
         data: {

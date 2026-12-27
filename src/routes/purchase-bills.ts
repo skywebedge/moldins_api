@@ -1,11 +1,34 @@
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
-import { Prisma } from '@prisma/client';
+import { MaterialEntryType, PaymentMode, Prisma, StockItemType, StockMovementType } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { syncRawMaterialStock } from './material-entries';
+import { invalidateFactoryDashboardCache } from './factory-dashboard';
+import { invalidateCapacityKpisCache } from './production-capacity';
 
 const router = express.Router();
+
+router.use((req, res, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        invalidateFactoryDashboardCache();
+        invalidateCapacityKpisCache();
+      }
+    });
+  }
+  next();
+});
+
+function toExpensePaymentMode(mode?: string | null): PaymentMode {
+  const m = String(mode || 'BANK').toUpperCase();
+  if (m === 'CASH') return PaymentMode.CASH;
+  if (m === 'CREDIT') return PaymentMode.CREDIT;
+  if (m === 'ONLINE' || m === 'UPI') return PaymentMode.ONLINE;
+  return PaymentMode.BANK;
+}
 
 const purchaseBillSchema = z.object({
   partyId: z.string().optional().nullable(),
@@ -127,19 +150,114 @@ router.post(
         remarks,
       } = parsed.data;
 
-      const bill = await prisma.purchaseBill.create({
-        data: {
-          partyId: partyId || null,
-          partyName,
-          billNumber: billNumber || null,
-          billDate: new Date(billDate),
-          totalAmount: Number(totalAmount) || 0,
-          items: items ? items : undefined,
-          paymentMode: paymentMode || 'BANK',
-          photoUrl: photoUrl || null,
-          remarks: remarks || null,
-          createdBy: (req as any).user?.id || null,
-        },
+      // Resolve partyId if not provided
+      let resolvedPartyId = partyId || null;
+      if (!resolvedPartyId && partyName) {
+        const allParties = await prisma.party.findMany({
+          where: { deletedAt: null },
+          select: { id: true, name: true },
+        });
+        const matchedParty = allParties.find(
+          (p) => p.name.trim().toLowerCase() === partyName.trim().toLowerCase()
+        );
+        if (matchedParty) resolvedPartyId = matchedParty.id;
+      }
+
+      const bill = await prisma.$transaction(async (tx) => {
+        const createdBill = await tx.purchaseBill.create({
+          data: {
+            partyId: resolvedPartyId,
+            partyName,
+            billNumber: billNumber || null,
+            billDate: new Date(billDate),
+            totalAmount: Number(totalAmount) || 0,
+            items: items ? items : undefined,
+            paymentMode: paymentMode || 'BANK',
+            photoUrl: photoUrl || null,
+            remarks: remarks || null,
+            createdBy: (req as any).user?.id || null,
+          },
+        });
+
+        // 1. Link matching Raw Material line items to MaterialEntry + StockMovement + RawMaterial Master
+        if (Array.isArray(items) && items.length > 0) {
+          const allRawMaterials = await tx.rawMaterial.findMany({
+            where: { deletedAt: null },
+          });
+          for (const it of items) {
+            const itemName = String(it?.name || '').trim();
+            const qty = Number(it?.qty || 0);
+            const rate = Number(it?.rate || 0);
+            if (!itemName || qty <= 0) continue;
+
+            const matchedRm = allRawMaterials.find(
+              (rm) => rm.name.trim().toLowerCase() === itemName.toLowerCase()
+            );
+            if (!matchedRm) continue;
+
+            const qtyDec = new Prisma.Decimal(qty);
+            const rateDec = new Prisma.Decimal(rate);
+            const amtDec = qtyDec.mul(rateDec);
+
+            const entry = await tx.materialEntry.create({
+              data: {
+                entryType: MaterialEntryType.INWARD,
+                entryDate: new Date(billDate),
+                challanNo: billNumber ? `${billNumber} [PB:${createdBill.id}]` : `[PB:${createdBill.id}]`,
+                supplierId: resolvedPartyId,
+                rawMaterialId: matchedRm.id,
+                quantity: qtyDec,
+                rate: rateDec,
+                amount: amtDec,
+                photoUrl: photoUrl || null,
+                createdBy: (req as any).user?.id || null,
+              },
+            });
+
+            await tx.stockMovement.create({
+              data: {
+                itemType: StockItemType.RAW_MATERIAL,
+                itemId: matchedRm.id,
+                movementType: StockMovementType.INWARD,
+                quantity: qtyDec,
+                unit: matchedRm.unit,
+                rate: rateDec,
+                referenceType: 'MATERIAL_ENTRY',
+                referenceId: entry.id,
+                notes: `[PurchaseBill:${createdBill.id}] Bill #${billNumber || '—'} (${partyName})`,
+                createdBy: (req as any).user?.id || null,
+              },
+            });
+
+            await syncRawMaterialStock(tx, matchedRm.id);
+            if (rate > 0) {
+              await tx.rawMaterial.update({
+                where: { id: matchedRm.id },
+                data: { avgPurchaseRate: rateDec },
+              });
+            }
+          }
+        }
+
+        // 2. If paid immediately (not CREDIT), record in Daily Expense Sheet under Purchase head
+        const modeUpper = String(paymentMode || 'BANK').toUpperCase();
+        const billAmt = Number(totalAmount) || 0;
+        if (modeUpper !== 'CREDIT' && billAmt > 0) {
+          await tx.dailyExpense.create({
+            data: {
+              expenseDate: new Date(billDate),
+              expenseHead: `Purchase — ${partyName}`,
+              amount: new Prisma.Decimal(billAmt),
+              paidBy: (req as any).user?.name || 'Factory',
+              paymentMode: toExpensePaymentMode(modeUpper),
+              receiptPhotoUrl: photoUrl || null,
+              remarks: `[PurchaseBill:${createdBill.id}] Bill #${billNumber || '—'}${remarks ? ` | ${remarks}` : ''}`,
+              createdBy: (req as any).user?.name || null,
+            },
+          });
+        }
+
+        return createdBill;
       });
 
       return res.status(201).json({
@@ -232,8 +350,36 @@ router.delete(
         return res.status(404).json({ success: false, message: 'Purchase bill not found' });
       }
 
-      await prisma.purchaseBill.delete({
-        where: { id: req.params.id },
+      await prisma.$transaction(async (tx) => {
+        const pbTag = `[PB:${existing.id}]`;
+        const linkedEntries = await tx.materialEntry.findMany({
+          where: { deletedAt: null, challanNo: { contains: pbTag } },
+          select: { id: true, rawMaterialId: true },
+        });
+        if (linkedEntries.length > 0) {
+          const entryIds = linkedEntries.map((e) => e.id);
+          await tx.stockMovement.updateMany({
+            where: { referenceType: 'MATERIAL_ENTRY', referenceId: { in: entryIds } },
+            data: { deletedAt: new Date() },
+          });
+          await tx.materialEntry.updateMany({
+            where: { id: { in: entryIds } },
+            data: { deletedAt: new Date() },
+          });
+          const rmIds = Array.from(new Set(linkedEntries.map((e) => e.rawMaterialId)));
+          for (const rmId of rmIds) {
+            await syncRawMaterialStock(tx, rmId);
+          }
+        }
+
+        await tx.dailyExpense.updateMany({
+          where: { deletedAt: null, remarks: { contains: `[PurchaseBill:${existing.id}]` } },
+          data: { deletedAt: new Date() },
+        });
+
+        await tx.purchaseBill.delete({
+          where: { id: req.params.id },
+        });
       });
 
       return res.json({ success: true, message: 'Purchase bill deleted successfully' });

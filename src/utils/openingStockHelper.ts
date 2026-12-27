@@ -106,6 +106,7 @@ export async function computeSyncedStock(
   entries.forEach((e) => refDateMap.set(`MATERIAL_ENTRY:${e.id}`, toDateKey(e.entryDate)));
   breakages.forEach((b) => refDateMap.set(`MOULD_BREAKAGE:${b.id}`, toDateKey(b.breakageDate)));
 
+  const isDefaultEpochOpening = !openingDateKey || openingDateKey <= '2000-01-02';
   let total = 0;
   for (const m of movements) {
     const qty = normalizeMovementQty(Number(m.quantity) || 0, m.unit, targetUnit, kgFactor);
@@ -115,7 +116,8 @@ export async function computeSyncedStock(
     }
     const refKey = m.referenceType && m.referenceId ? `${m.referenceType}:${m.referenceId}` : '';
     const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(m.createdAt);
-    if (!openingDateKey || !movDate || movDate >= openingDateKey) {
+    const createdAfterOpening = m.createdAt && openingMov.createdAt ? m.createdAt >= openingMov.createdAt : true;
+    if (isDefaultEpochOpening || createdAfterOpening || !movDate || movDate >= openingDateKey) {
       total += qty;
     }
   }

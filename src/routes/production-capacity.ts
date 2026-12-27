@@ -105,6 +105,7 @@ router.get(
       let totalAlerts = 0;
       const productRows = capResults.map(({ prod, pendingOrder, cap }) => {
         const canMake = cap?.possiblePieces || 0;
+        const stockInRegister = Number(prod.currentStock || 0);
         const shortBy = Math.max(0, pendingOrder - canMake);
         const hasAlert = pendingOrder > canMake;
         if (hasAlert) totalAlerts++;
@@ -116,6 +117,7 @@ router.get(
           size: prod.size,
           pendingOrder,
           canMake,
+          stockInRegister,
           shortBy,
           hasAlert,
           hasRecipe: cap?.hasRecipe ?? false,

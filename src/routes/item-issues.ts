@@ -10,6 +10,7 @@ const router = express.Router();
 const itemIssueSchema = z.object({
   item: z.string().min(1, 'सामान / टूल का नाम आवश्यक है'),
   consumableId: z.string().optional().nullable(),
+  quantity: z.union([z.number(), z.string()]).optional().default(1),
   issuedTo: z.string().min(1, 'प्राप्तकर्ता व्यक्ति का नाम आवश्यक है'),
   issueDate: z.string().optional(),
   returnDate: z.string().optional().nullable(),
@@ -91,19 +92,55 @@ router.post(
       }
 
       const data = parsed.data;
-      const record = await prisma.itemIssue.create({
-        data: {
-          item: data.item,
-          consumableId: data.consumableId || null,
-          issuedTo: data.issuedTo,
-          issueDate: data.issueDate ? new Date(data.issueDate) : new Date(),
-          returnDate: data.isConsumable ? null : data.returnDate ? new Date(data.returnDate) : null,
-          status: IssueStatus.ISSUED,
-          isConsumable: Boolean(data.isConsumable),
-          remarks: data.remarks,
-          photoUrl: data.photoUrl || null,
-          createdBy: (req as any).user?.name,
-        },
+      const issueQty = Math.max(0.01, Number(data.quantity || 1));
+      const issueDateObj = data.issueDate ? new Date(data.issueDate) : new Date();
+
+      const record = await prisma.$transaction(async (tx) => {
+        if (data.consumableId) {
+          const cons = await tx.storeConsumable.findUnique({
+            where: { id: data.consumableId },
+          });
+          if (cons && !cons.deletedAt) {
+            const curStock = Number(cons.currentStock || 0);
+            const newStock = Math.max(0, Math.round((curStock - issueQty + Number.EPSILON) * 100) / 100);
+            const newIssued = Math.round((Number(cons.totalIssued || 0) + issueQty + Number.EPSILON) * 100) / 100;
+            await tx.storeConsumable.update({
+              where: { id: cons.id },
+              data: {
+                currentStock: new Prisma.Decimal(newStock),
+                totalIssued: new Prisma.Decimal(newIssued),
+                lastIssuedDate: issueDateObj,
+              },
+            });
+            await tx.consumableIssueLog.create({
+              data: {
+                consumableId: cons.id,
+                itemName: cons.name,
+                issuedTo: data.issuedTo,
+                quantity: new Prisma.Decimal(issueQty),
+                unit: cons.unit || 'Nos',
+                date: issueDateObj,
+                purpose: data.remarks || 'Product Issue Register',
+                createdBy: (req as any).user?.name || null,
+              },
+            });
+          }
+        }
+
+        return tx.itemIssue.create({
+          data: {
+            item: data.item,
+            consumableId: data.consumableId || null,
+            issuedTo: data.issuedTo,
+            issueDate: issueDateObj,
+            returnDate: data.isConsumable ? null : data.returnDate ? new Date(data.returnDate) : null,
+            status: IssueStatus.ISSUED,
+            isConsumable: Boolean(data.isConsumable),
+            remarks: data.remarks,
+            photoUrl: data.photoUrl || null,
+            createdBy: (req as any).user?.name,
+          },
+        });
       });
 
       return res.status(201).json({

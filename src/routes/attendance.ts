@@ -407,6 +407,12 @@ router.post(
           if (!staff) continue;
 
           const rate = entry.dailyRate !== undefined ? Number(entry.dailyRate) : Number(staff.dailyRate);
+          if (rate > 0 && Number(staff.dailyRate || 0) === 0) {
+            await tx.staff.update({
+              where: { id: staff.id },
+              data: { dailyRate: new Prisma.Decimal(rate) },
+            });
+          }
           const payableAmount = calculatePayable(entry.status, rate);
           const paidAmount = new Prisma.Decimal(entry.paidAmount || 0);
 

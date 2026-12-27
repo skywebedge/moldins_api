@@ -7,8 +7,22 @@ import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { getLatestProductionGradeMap, applyGradeMapToLineItems } from '../utils/productGradeSync';
 import { archiveUniqueValue, isForeignKeyError, isUniqueConstraintError } from '../utils/deleteHelper';
 import { logAuditNonBlocking } from '../utils/auditHelper';
+import { invalidateFactoryDashboardCache } from './factory-dashboard';
+import { invalidateCapacityKpisCache } from './production-capacity';
 
 const router = express.Router();
+
+router.use((req, res, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        invalidateFactoryDashboardCache();
+        invalidateCapacityKpisCache();
+      }
+    });
+  }
+  next();
+});
 
 const orderItemSchema = z.object({
   productId: z.string().min(1, 'उत्पाद चुनना आवश्यक है (Product is required)'),

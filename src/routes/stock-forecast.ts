@@ -92,18 +92,18 @@ router.get('/register', requireAuth, requirePermission('canAccessFactory'), asyn
       return acc;
     };
 
-    const prodOpeningDates = new Map<string, string>();
-    const rmOpeningDates = new Map<string, string>();
+    const prodOpeningMeta = new Map<string, { dateKey: string; createdAt: Date }>();
+    const rmOpeningMeta = new Map<string, { dateKey: string; createdAt: Date }>();
     for (const mov of movements) {
       if (mov.referenceType === 'OPENING_STOCK') {
-        const dMap = mov.itemType === StockItemType.FINISHED_PRODUCT ? prodOpeningDates : rmOpeningDates;
-        dMap.set(mov.itemId, toDateKey(mov.createdAt));
+        const dMap = mov.itemType === StockItemType.FINISHED_PRODUCT ? prodOpeningMeta : rmOpeningMeta;
+        dMap.set(mov.itemId, { dateKey: toDateKey(mov.createdAt), createdAt: mov.createdAt });
       }
     }
 
     for (const mov of movements) {
       const targetMap = mov.itemType === StockItemType.FINISHED_PRODUCT ? prodStats : rmStats;
-      const openingDateMap = mov.itemType === StockItemType.FINISHED_PRODUCT ? prodOpeningDates : rmOpeningDates;
+      const openingDateMap = mov.itemType === StockItemType.FINISHED_PRODUCT ? prodOpeningMeta : rmOpeningMeta;
       const acc = getAcc(targetMap, mov.itemId);
       const rawQty = Number(mov.quantity) || 0;
       const rmMeta = mov.itemType === StockItemType.RAW_MATERIAL ? rmUnitMap.get(mov.itemId) : undefined;
@@ -116,10 +116,17 @@ router.get('/register', requireAuth, requirePermission('canAccessFactory'), asyn
       const isOpeningEntry = mov.referenceType === 'OPENING_STOCK';
       const refKey = mov.referenceType && mov.referenceId ? `${mov.referenceType}:${mov.referenceId}` : '';
       const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(mov.createdAt);
-      const itemOpeningDate = openingDateMap.get(mov.itemId);
+      const itemOpening = openingDateMap.get(mov.itemId);
 
-      // Ignore non-opening movements that occurred before the item's opening stock date
-      if (!isOpeningEntry && itemOpeningDate && movDate && movDate < itemOpeningDate) {
+      // Only ignore historical movements that were created BEFORE an explicit non-epoch opening stock reset
+      if (
+        !isOpeningEntry &&
+        itemOpening &&
+        itemOpening.dateKey > '2000-01-02' &&
+        mov.createdAt < itemOpening.createdAt &&
+        movDate &&
+        movDate < itemOpening.dateKey
+      ) {
         continue;
       }
 

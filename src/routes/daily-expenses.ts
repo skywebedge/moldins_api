@@ -11,6 +11,8 @@ const router = express.Router();
 const dailyExpenseSchema = z.object({
   expenseDate: z.string().optional(),
   expenseHead: z.string().min(1, 'खर्च का मद / हेड आवश्यक है (Expense head is required)'),
+  subHead: z.string().optional().nullable(),
+  purchaseBillId: z.string().optional().nullable(),
   amount: z.union([z.number(), z.string()]).refine((v) => Number(v) > 0, {
     message: 'राशि शून्य से अधिक होनी चाहिए',
   }),
@@ -97,17 +99,50 @@ router.post(
       }
 
       const data = parsed.data;
-      const expense = await prisma.dailyExpense.create({
-        data: {
-          expenseDate: data.expenseDate ? new Date(data.expenseDate) : new Date(),
-          expenseHead: data.expenseHead,
-          amount: new Prisma.Decimal(data.amount),
-          paidBy: data.paidBy,
-          paymentMode: data.paymentMode,
-          receiptPhotoUrl: data.receiptPhotoUrl,
-          remarks: data.remarks,
-          createdBy: (req as any).user?.name,
-        },
+      const combinedHead =
+        data.subHead && data.subHead.trim()
+          ? `${data.expenseHead.trim()} — ${data.subHead.trim()}`
+          : data.expenseHead.trim();
+
+      const expense = await prisma.$transaction(async (tx) => {
+        let finalRemarks = data.remarks || '';
+        if (data.purchaseBillId) {
+          const bill = await tx.purchaseBill.findUnique({
+            where: { id: data.purchaseBillId },
+          });
+          if (bill && !bill.deletedAt) {
+            const pbTag = `[PurchaseBill:${bill.id}]`;
+            if (!finalRemarks.includes(pbTag)) {
+              finalRemarks = `${pbTag} Bill #${bill.billNumber || '—'} (${bill.partyName})${finalRemarks ? ` | ${finalRemarks}` : ''}`;
+            }
+            await tx.paymentTransaction.create({
+              data: {
+                date: data.expenseDate ? new Date(data.expenseDate) : new Date(),
+                partyName: bill.partyName,
+                type: 'OUTWARD_PAYMENT',
+                category: 'PURCHASE_BILL_PAYMENT',
+                amount: new Prisma.Decimal(data.amount),
+                paymentMode: String(data.paymentMode || 'CASH'),
+                referenceNo: bill.billNumber || bill.id.slice(-6),
+                remarks: `Paid via Daily Expense (${combinedHead})${data.remarks ? ` - ${data.remarks}` : ''}`,
+                createdBy: (req as any).user?.name || null,
+              },
+            });
+          }
+        }
+
+        return tx.dailyExpense.create({
+          data: {
+            expenseDate: data.expenseDate ? new Date(data.expenseDate) : new Date(),
+            expenseHead: combinedHead,
+            amount: new Prisma.Decimal(data.amount),
+            paidBy: data.paidBy,
+            paymentMode: data.paymentMode,
+            receiptPhotoUrl: data.receiptPhotoUrl,
+            remarks: finalRemarks || null,
+            createdBy: (req as any).user?.name,
+          },
+        });
       });
 
       return res.status(201).json({

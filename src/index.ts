@@ -180,8 +180,11 @@ app.use((_req, res, next) => {
 });
 
 // Serve static uploads (both /uploads and /api/uploads so reverse proxies routing /api/* always serve images)
+const rootUploadsDir = path.resolve(uploadsDir, '../../uploads');
 app.use('/uploads', express.static(uploadsDir));
 app.use('/api/uploads', express.static(uploadsDir));
+app.use('/uploads', express.static(rootUploadsDir));
+app.use('/api/uploads', express.static(rootUploadsDir));
 
 // Health check endpoint verifying MySQL2 pool and Prisma connectivity
 app.get('/api/health', async (_req: Request, res: Response) => {
