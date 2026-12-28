@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { findDuplicateName } from '../utils/nameCheck';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = Router();
@@ -107,6 +108,17 @@ router.post(
         return res.status(400).json({ success: false, message: parsed.error.issues[0]?.message || 'Invalid consumable item' });
       }
       const d = parsed.data;
+      const existingCons = await prisma.storeConsumable.findMany({
+        where: { deletedAt: null },
+        select: { id: true, name: true },
+      });
+      const dupCons = findDuplicateName(d.name, existingCons);
+      if (dupCons) {
+        return res.status(409).json({
+          success: false,
+          message: `इस नाम से आइटम पहले से मौजूद है: "${dupCons.name}" (Duplicate item not allowed)`,
+        });
+      }
       const currentStock = Math.max(0, d.totalInward - d.totalIssued);
       const created = await prisma.storeConsumable.create({
         data: {

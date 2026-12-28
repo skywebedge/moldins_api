@@ -10,6 +10,7 @@ import { invalidateCapacityKpisCache } from './production-capacity';
 import { archiveUniqueValue, isForeignKeyError } from '../utils/deleteHelper';
 import { logAuditNonBlocking } from '../utils/auditHelper';
 import { getOpeningStockBalance, setOpeningStockMovement } from '../utils/openingStockHelper';
+import { findDuplicateName } from '../utils/nameCheck';
 
 const router = express.Router();
 
@@ -188,6 +189,18 @@ router.post(
       } = parsed.data;
 
       const computedSize = size?.trim() || (length && width ? `${length} x ${width}` : 'Standard');
+
+      const existingProducts = await prisma.product.findMany({
+        where: { deletedAt: null },
+        select: { id: true, name: true },
+      });
+      const dupProd = findDuplicateName(name, existingProducts);
+      if (dupProd) {
+        return res.status(409).json({
+          success: false,
+          message: `इस नाम से उत्पाद पहले से मौजूद है: "${dupProd.name}" (Duplicate product not allowed)`,
+        });
+      }
 
       let finalCode = (code || `PROD-${Date.now().toString().slice(-6)}`).trim();
       const existingProduct = await prisma.product.findFirst({

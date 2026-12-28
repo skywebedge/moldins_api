@@ -4,6 +4,7 @@ import { AttendanceStatus, PaymentMode, AuditAction, Prisma } from '@prisma/clie
 import { paymentModeField } from '../utils/paymentMode';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { findDuplicateName } from '../utils/nameCheck';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { isForeignKeyError } from '../utils/deleteHelper';
 
@@ -128,6 +129,17 @@ router.post(
         return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message });
       }
       const data = parsed.data;
+      const existingStaff = await prisma.staff.findMany({
+        where: { deletedAt: null },
+        select: { id: true, name: true },
+      });
+      const dupStaff = findDuplicateName(data.name, existingStaff);
+      if (dupStaff) {
+        return res.status(409).json({
+          success: false,
+          error: `इस नाम से कर्मचारी पहले से मौजूद है: "${dupStaff.name}" (Duplicate staff not allowed)`,
+        });
+      }
       const staff = await prisma.staff.create({
         data: {
           name: data.name,

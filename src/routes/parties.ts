@@ -5,6 +5,7 @@ import prisma from '../prisma';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { isForeignKeyError } from '../utils/deleteHelper';
+import { findDuplicateName } from '../utils/nameCheck';
 
 const router = express.Router();
 
@@ -142,6 +143,18 @@ router.post('/', requireAuth, async (req: Request, res: Response) => {
       openingBalance,
       creditLimit,
     } = parsed.data;
+
+    const existingParties = await prisma.party.findMany({
+      where: { deletedAt: null, type },
+      select: { id: true, name: true },
+    });
+    const dupParty = findDuplicateName(name, existingParties);
+    if (dupParty) {
+      return res.status(409).json({
+        success: false,
+        message: `इस नाम से पार्टी पहले से मौजूद है: "${dupParty.name}" (Duplicate party not allowed)`,
+      });
+    }
 
     const openingDec = toDecimalOrZero(openingBalance);
     const creditDec = toDecimalOrZero(creditLimit);

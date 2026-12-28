@@ -7,6 +7,7 @@ import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { archiveUniqueValue, isForeignKeyError } from '../utils/deleteHelper';
 import { logAuditNonBlocking } from '../utils/auditHelper';
 import { getOpeningStockBalance, setOpeningStockMovement } from '../utils/openingStockHelper';
+import { findDuplicateName } from '../utils/nameCheck';
 import { invalidateFactoryDashboardCache } from './factory-dashboard';
 import { invalidateCapacityKpisCache } from './production-capacity';
 
@@ -388,6 +389,17 @@ router.post(
       }
 
       const { name, nameHindi, categoryId, unit, minStock, openingStock, avgPurchaseRate, imageUrl } = parsed.data;
+      const existingMaterials = await prisma.rawMaterial.findMany({
+        where: { deletedAt: null },
+        select: { id: true, name: true },
+      });
+      const dupMat = findDuplicateName(name, existingMaterials);
+      if (dupMat) {
+        return res.status(409).json({
+          success: false,
+          message: `इस नाम से कच्चा माल पहले से मौजूद है: "${dupMat.name}" (Duplicate name not allowed)`,
+        });
+      }
       const openingNum = Math.max(0, Number(openingStock) || 0);
 
       const material = await prisma.$transaction(async (tx) => {
