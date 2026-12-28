@@ -22,7 +22,7 @@ process.on('uncaughtException', (error: Error) => {
 // Import route modules
 import authRouter from './routes/auth';
 import usersRouter from './routes/users';
-import uploadRouter, { uploadsDir } from './routes/upload';
+import uploadRouter, { uploadsDir, legacyUploadsDir, serveUploadedFileFallback } from './routes/upload';
 import productsRouter from './routes/products';
 import rawMaterialsRouter from './routes/raw-materials';
 import recipesRouter from './routes/recipes';
@@ -179,12 +179,16 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Serve static uploads (both /uploads and /api/uploads so reverse proxies routing /api/* always serve images)
-const rootUploadsDir = path.resolve(uploadsDir, '../../uploads');
+// Serve static uploads from persistent dir, legacy dir, and MySQL fallback so images NEVER disappear on redeploy
+const rootUploadsDir = path.resolve(legacyUploadsDir, '../../uploads');
 app.use('/uploads', express.static(uploadsDir));
 app.use('/api/uploads', express.static(uploadsDir));
+app.use('/uploads', express.static(legacyUploadsDir));
+app.use('/api/uploads', express.static(legacyUploadsDir));
 app.use('/uploads', express.static(rootUploadsDir));
 app.use('/api/uploads', express.static(rootUploadsDir));
+app.get('/uploads/:filename', serveUploadedFileFallback);
+app.get('/api/uploads/:filename', serveUploadedFileFallback);
 
 // Health check endpoint verifying MySQL2 pool and Prisma connectivity
 app.get('/api/health', async (_req: Request, res: Response) => {

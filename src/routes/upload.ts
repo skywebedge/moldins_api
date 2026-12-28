@@ -1,16 +1,87 @@
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import { requireAuth } from '../middleware/auth';
 import prisma from '../prisma';
+import pool from '../db';
 
 const router = express.Router();
 
-// Ensure uploads folder always lives inside the API root (works from src/ or dist/)
-export const uploadsDir = path.resolve(__dirname, '../../uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
+// Store uploads in a persistent directory outside the deploy folder so Hostinger redeploys never wipe images
+function resolvePersistentUploadsDir(): string {
+  const candidates = [
+    process.env.UPLOADS_DIR,
+    path.join(os.homedir(), 'moldins_uploads'),
+    path.resolve(__dirname, '../../uploads'),
+  ].filter(Boolean) as string[];
+
+  for (const dir of candidates) {
+    try {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch {
+      continue;
+    }
+  }
+  return path.resolve(__dirname, '../../uploads');
+}
+
+export const uploadsDir = resolvePersistentUploadsDir();
+export const legacyUploadsDir = path.resolve(__dirname, '../../uploads');
+
+let uploadTableReady = false;
+async function ensureUploadTable() {
+  if (uploadTableReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS uploaded_files (
+      filename VARCHAR(255) PRIMARY KEY,
+      mimeType VARCHAR(120) NOT NULL DEFAULT 'application/octet-stream',
+      data LONGBLOB NOT NULL,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  uploadTableReady = true;
+}
+
+async function persistFileToDb(file: Express.Multer.File) {
+  try {
+    if (!file || file.size > 16 * 1024 * 1024) return;
+    await ensureUploadTable();
+    const buf = await fs.promises.readFile(file.path);
+    await pool.query(
+      'INSERT IGNORE INTO uploaded_files (filename, mimeType, data) VALUES (?, ?, ?)',
+      [file.filename, file.mimetype || 'application/octet-stream', buf]
+    );
+  } catch (err) {
+    console.warn('Non-blocking DB file backup warning:', (err as any)?.message);
+  }
+}
+
+export async function serveUploadedFileFallback(req: Request, res: Response, next: NextFunction) {
+  try {
+    const filename = path.basename(String(req.params.filename || ''));
+    if (!filename) return next();
+    await ensureUploadTable();
+    const [rows]: any = await pool.query(
+      'SELECT mimeType, data FROM uploaded_files WHERE filename = ? LIMIT 1',
+      [filename]
+    );
+    if (!rows || rows.length === 0) return next();
+    const row = rows[0];
+    // Self-heal disk cache
+    try {
+      if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+      await fs.promises.writeFile(path.join(uploadsDir, filename), row.data);
+    } catch {}
+    res.setHeader('Content-Type', row.mimeType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    return res.send(row.data);
+  } catch {
+    return next();
+  }
 }
 
 // Disallowed dangerous executable extensions
@@ -136,6 +207,7 @@ router.post('/', requireAuth, (req: Request, res: Response) => {
 
       const savedFiles = await Promise.all(
         uploadedFiles.map(async (file) => {
+          await persistFileToDb(file);
           const fileUrl = `/uploads/${file.filename}`;
           const ext = path.extname(file.originalname).toLowerCase().replace('.', '');
 
