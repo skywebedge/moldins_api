@@ -188,11 +188,15 @@ router.post('/', requireAuth, requirePermission('canManageStock'), async (req: R
 
     if (!rawMaterial && rawMaterialName && rawMaterialName.trim()) {
       const cleanName = rawMaterialName.trim();
+      const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const cleanNorm = norm(cleanName);
       const allActive = await prisma.rawMaterial.findMany({
         where: { deletedAt: null },
       });
       rawMaterial =
-        allActive.find((m) => m.name.trim().toLowerCase() === cleanName.toLowerCase()) || null;
+        allActive.find((m) => m.name.trim().toLowerCase() === cleanName.toLowerCase()) ||
+        allActive.find((m) => cleanNorm && norm(m.name) === cleanNorm) ||
+        null;
 
       if (!rawMaterial) {
         let defaultCat = await prisma.materialCategory.findFirst({

@@ -116,19 +116,6 @@ router.get('/register', requireAuth, requirePermission('canAccessFactory'), asyn
       const isOpeningEntry = mov.referenceType === 'OPENING_STOCK';
       const refKey = mov.referenceType && mov.referenceId ? `${mov.referenceType}:${mov.referenceId}` : '';
       const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(mov.createdAt);
-      const itemOpening = openingDateMap.get(mov.itemId);
-
-      // Only ignore historical movements that were created BEFORE an explicit non-epoch opening stock reset
-      if (
-        !isOpeningEntry &&
-        itemOpening &&
-        itemOpening.dateKey > '2000-01-02' &&
-        mov.createdAt < itemOpening.createdAt &&
-        movDate &&
-        movDate < itemOpening.dateKey
-      ) {
-        continue;
-      }
 
       acc.totalAllMovements += qty;
 

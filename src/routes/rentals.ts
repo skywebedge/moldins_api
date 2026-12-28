@@ -244,9 +244,18 @@ router.delete(
   async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      await prisma.factoryRental.delete({
-        where: { id },
-      });
+      const existing = await prisma.factoryRental.findUnique({ where: { id } });
+      if (!existing || existing.deletedAt) {
+        return res.json({ success: true, message: 'किराया रिकॉर्ड हटाया गया' });
+      }
+      try {
+        await prisma.factoryRental.delete({ where: { id } });
+      } catch {
+        await prisma.factoryRental.update({
+          where: { id },
+          data: { deletedAt: new Date() },
+        });
+      }
       return res.json({ success: true, message: 'किराया रिकॉर्ड हटाया गया' });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });

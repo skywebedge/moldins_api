@@ -184,15 +184,18 @@ router.post(
           const allRawMaterials = await tx.rawMaterial.findMany({
             where: { deletedAt: null },
           });
+          const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
           for (const it of items) {
             const itemName = String(it?.name || '').trim();
+            const itemRmId = it?.rawMaterialId ? String(it.rawMaterialId) : null;
             const qty = Number(it?.qty || 0);
             const rate = Number(it?.rate || 0);
-            if (!itemName || qty <= 0) continue;
+            if ((!itemName && !itemRmId) || qty <= 0) continue;
 
-            const matchedRm = allRawMaterials.find(
-              (rm) => rm.name.trim().toLowerCase() === itemName.toLowerCase()
-            );
+            const matchedRm =
+              (itemRmId ? allRawMaterials.find((rm) => rm.id === itemRmId) : null) ||
+              allRawMaterials.find((rm) => rm.name.trim().toLowerCase() === itemName.toLowerCase()) ||
+              allRawMaterials.find((rm) => norm(itemName) && norm(rm.name) === norm(itemName));
             if (!matchedRm) continue;
 
             const qtyDec = new Prisma.Decimal(qty);
