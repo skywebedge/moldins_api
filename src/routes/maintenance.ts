@@ -187,15 +187,22 @@ router.get(
         });
       }
 
-      const combinedRecords = [...records, ...autoExpenseMaint, ...autoPurchaseMaint].sort(
+      const isPureDiesel = (txt: string) =>
+        /diesel|डीजल/i.test(txt) && !/repair|maint|service|belt|bearing|मरम्मत/i.test(txt);
+
+      const cleanRecords = records.filter(
+        (r) => !isPureDiesel(`${r.itemMachine || ''} ${r.workDone || ''} ${r.remarks || ''}`)
+      );
+
+      const combinedRecords = [...cleanRecords, ...autoExpenseMaint, ...autoPurchaseMaint].sort(
         (a, b) => new Date(b.maintenanceDate).getTime() - new Date(a.maintenanceDate).getTime()
       );
 
       return res.json({
         success: true,
         data: combinedRecords,
-        total: total + autoExpenseMaint.length + autoPurchaseMaint.length,
-        pagination: buildPaginationMeta(page, limit, total + autoExpenseMaint.length + autoPurchaseMaint.length),
+        total: cleanRecords.length + autoExpenseMaint.length + autoPurchaseMaint.length,
+        pagination: buildPaginationMeta(page, limit, cleanRecords.length + autoExpenseMaint.length + autoPurchaseMaint.length),
       });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });

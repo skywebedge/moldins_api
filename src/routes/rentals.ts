@@ -73,11 +73,11 @@ router.get(
         prisma.factoryRental.count({ where }),
         prisma.dailyExpense.findMany({
           where: { deletedAt: null },
-          select: { id: true, expenseDate: true, expenseHead: true, amount: true, remarks: true },
+          select: { id: true, expenseDate: true, expenseHead: true, amount: true, remarks: true, paymentMode: true, paidBy: true },
         }),
         prisma.factoryMaintenance.findMany({
           where: { deletedAt: null },
-          select: { id: true, maintenanceDate: true, itemMachine: true, totalAmount: true, workDone: true },
+          select: { id: true, maintenanceDate: true, itemMachine: true, totalAmount: true, workDone: true, paymentMode: true, remarks: true },
         }),
       ]);
 
@@ -116,11 +116,53 @@ router.get(
         };
       });
 
+      const dieselLogRows: any[] = [
+        ...dieselExpenses.map((e) => ({
+          id: `diesel_exp_${e.id}`,
+          rentalDate: e.expenseDate,
+          fromDate: e.expenseDate,
+          toDate: e.expenseDate,
+          itemRented: e.expenseHead || 'Diesel Entry',
+          ratePerDay: 0,
+          totalDays: 0,
+          totalAmount: 0,
+          dieselAmount: Number(e.amount || 0),
+          maintenanceAmount: 0,
+          paymentMode: e.paymentMode || 'CASH',
+          remarks: `Diesel (${e.paidBy || 'Expense'})${e.remarks ? ` — ${e.remarks}` : ''}`,
+          isDieselLog: true,
+        })),
+        ...maintenances
+          .filter((m) => {
+            const txt = `${m.itemMachine || ''} ${m.workDone || ''} ${m.remarks || ''}`;
+            return /diesel|डीजल/i.test(txt) && !/repair|maint|service|belt|bearing|मरम्मत/i.test(txt);
+          })
+          .map((m) => ({
+            id: `diesel_maint_${m.id}`,
+            rentalDate: m.maintenanceDate,
+            fromDate: m.maintenanceDate,
+            toDate: m.maintenanceDate,
+            itemRented: m.itemMachine || 'Diesel Entry',
+            ratePerDay: 0,
+            totalDays: 0,
+            totalAmount: 0,
+            dieselAmount: Number(m.totalAmount || 0),
+            maintenanceAmount: 0,
+            paymentMode: m.paymentMode || 'CREDIT',
+            remarks: `Diesel — ${m.workDone || m.remarks || 'Diesel Entry'}`,
+            isDieselLog: true,
+          })),
+      ];
+
+      const allCombined = [...enrichedRentals, ...dieselLogRows].sort(
+        (a, b) => new Date(b.rentalDate).getTime() - new Date(a.rentalDate).getTime()
+      );
+
       return res.json({
         success: true,
-        data: enrichedRentals,
-        total,
-        pagination: buildPaginationMeta(page, limit, total),
+        data: allCombined,
+        total: total + dieselLogRows.length,
+        pagination: buildPaginationMeta(page, limit, total + dieselLogRows.length),
       });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });
