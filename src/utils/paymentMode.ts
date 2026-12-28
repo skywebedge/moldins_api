@@ -13,7 +13,7 @@ export function paymentModeField(defaultMode: PaymentMode = PaymentMode.CASH) {
       }
       const up = String(val).toUpperCase().trim();
       if (up === 'UPI') return PaymentMode.ONLINE;
-      if (up === 'CHEQUE' || up === 'RTGS' || up === 'NEFT') return PaymentMode.BANK;
+      if (up === 'CHEQUE' || up === 'RTGS' || up === 'NEFT' || up === 'DEBIT' || up === 'DEBIT CARD' || up === 'DEBIT_CARD') return PaymentMode.BANK;
       return up;
     }, z.nativeEnum(PaymentMode))
     .default(defaultMode);
