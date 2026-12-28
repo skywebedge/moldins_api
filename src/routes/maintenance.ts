@@ -109,6 +109,7 @@ router.get(
         const headLower = (exp.expenseHead || '').toLowerCase();
         const remarksLower = (exp.remarks || '').toLowerCase();
         const combinedText = `${headLower} ${remarksLower}`;
+        if (combinedText.includes('diesel') || combinedText.includes('डीजल')) continue;
         const isMaintKeyword =
           combinedText.includes('maintenance') ||
           combinedText.includes('repair') ||
@@ -152,6 +153,7 @@ router.get(
           ? pb.items.map((it: any) => `${it?.name || ''}`).join(', ')
           : '';
         const combined = `${pb.partyName || ''} ${pb.remarks || ''} ${itemsText}`.toLowerCase();
+        if (combined.includes('diesel') || combined.includes('डीजल')) continue;
         const isMaint =
           maintKeywords.some((kw) => combined.includes(kw)) ||
           knownMachines.some((m) => combined.includes(m));

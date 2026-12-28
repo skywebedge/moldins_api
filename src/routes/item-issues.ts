@@ -96,7 +96,7 @@ router.post(
       const issueDateObj = data.issueDate ? new Date(data.issueDate) : new Date();
 
       const record = await prisma.$transaction(async (tx) => {
-        if (data.consumableId) {
+        if (data.consumableId && data.isConsumable) {
           const cons = await tx.storeConsumable.findUnique({
             where: { id: data.consumableId },
           });

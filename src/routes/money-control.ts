@@ -71,10 +71,14 @@ router.get(
         .reduce((s, d) => s + Number(d.amount || 0), 0);
       const subContractSpent = Math.max(subLedgerWork, subLedgerPaid) + prodLabourTotal + subExpensePaid;
 
-      // Machine Maintenance = FactoryMaintenance + DailyExpense maintenance/repair/spare rows
+      // Machine Maintenance = FactoryMaintenance + DailyExpense maintenance/repair/spare rows (excluding diesel)
       const maintDirect = maintenances.reduce((s, m) => s + Number(m.totalAmount || 0), 0);
       const maintExpenses = dailyExpenses
-        .filter((d) => /maint|repair|spare|मरम्मत/i.test(`${d.expenseHead || ''} ${d.remarks || ''}`))
+        .filter((d) => {
+          const txt = `${d.expenseHead || ''} ${d.remarks || ''}`;
+          if (/diesel|डीजल/i.test(txt)) return false;
+          return /maint|repair|spare|मरम्मत/i.test(txt);
+        })
         .reduce((s, d) => s + Number(d.amount || 0), 0);
       const maintenanceSpent = maintDirect + maintExpenses;
 
