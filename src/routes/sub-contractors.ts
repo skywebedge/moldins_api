@@ -168,14 +168,29 @@ router.get(
         });
       }
 
+      const isLoadingUnloadingText = (txt: string) =>
+        /loading|unloading|transport|tractor|bhada|bharaai|bhari|khali|भराई|खाली|ट्रैक्टर|भाड़ा|गाड़ी/i.test(txt);
+
+      const normalizeNameToken = (raw: string) =>
+        (raw || '')
+          .toLowerCase()
+          .replace(/\b(labour|labor|thekedaar|thekedar|contractor|mistri|group|company)\b/g, '')
+          .replace(/oo/g, 'u')
+          .replace(/[^a-z0-9]/g, '');
+
       const autoExpenseEntries: any[] = [];
       for (const exp of dailyExpenses) {
         if ((exp.remarks || '').includes('[SubContractor:')) continue;
         const headLower = (exp.expenseHead || '').toLowerCase();
         const remarksLower = (exp.remarks || '').toLowerCase();
+        const combinedExp = `${headLower} ${remarksLower}`;
         const matchedParty = contractorParties.find((c) => {
           const cName = c.name.trim().toLowerCase();
-          return cName && (headLower.includes(cName) || remarksLower.includes(cName));
+          const cToken = normalizeNameToken(c.name);
+          return (
+            (cName && (headLower.includes(cName) || remarksLower.includes(cName))) ||
+            (cToken.length >= 3 && normalizeNameToken(combinedExp).includes(cToken))
+          );
         });
         if (!matchedParty) continue;
         if (subContractorId && matchedParty.id !== String(subContractorId)) continue;
@@ -189,12 +204,14 @@ router.get(
         const amt = Number(exp.amount || 0);
         if (amt <= 0) continue;
 
+        const isLoadUnload = isLoadingUnloadingText(combinedExp);
         autoExpenseEntries.push({
           id: `exp_${exp.id}`,
           subContractorId: matchedParty.id,
           subContractor: matchedParty,
           date: exp.expenseDate,
           itemWork: `${exp.expenseHead} (Daily Expense)`,
+          workCategory: isLoadUnload ? 'LOADING_UNLOADING' : 'PRODUCTION',
           quantity: 1,
           rate: 0,
           workAmount: 0,
@@ -206,7 +223,18 @@ router.get(
         });
       }
 
-      const combinedEntries = [...entries, ...autoProductionEntries, ...autoExpenseEntries].sort(
+      const taggedManual = entries.map((e) => ({
+        ...e,
+        workCategory: isLoadingUnloadingText(`${e.itemWork || ''} ${e.remarks || ''}`)
+          ? 'LOADING_UNLOADING'
+          : 'PRODUCTION',
+      }));
+      const taggedProd = autoProductionEntries.map((e) => ({
+        ...e,
+        workCategory: 'PRODUCTION',
+      }));
+
+      const combinedEntries = [...taggedManual, ...taggedProd, ...autoExpenseEntries].sort(
         (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
       );
 

@@ -6,6 +6,21 @@ import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = Router();
 
+function extractImageFromNotes(rawNotes?: string | null): { notes: string | null; imageUrl: string | null } {
+  const txt = String(rawNotes || '');
+  const match = txt.match(/\[IMG:([^\]]+)\]/);
+  const imageUrl = match ? match[1].trim() : null;
+  const cleanNotes = txt.replace(/\[IMG:[^\]]+\]/g, '').trim() || null;
+  return { notes: cleanNotes, imageUrl };
+}
+
+function mergeImageIntoNotes(rawNotes?: string | null, imageUrl?: string | null): string | null {
+  const cleanNotes = String(rawNotes || '').replace(/\[IMG:[^\]]+\]/g, '').trim();
+  const cleanImg = String(imageUrl || '').trim();
+  if (!cleanImg) return cleanNotes || null;
+  return cleanNotes ? `[IMG:${cleanImg}] ${cleanNotes}` : `[IMG:${cleanImg}]`;
+}
+
 const consumableSchema = z.object({
   name: z.string().min(1),
   nameHindi: z.string().optional().nullable(),
@@ -16,6 +31,7 @@ const consumableSchema = z.object({
   minStock: z.union([z.number(), z.string()]).transform((v) => Number(v)).default(0),
   avgCostPerUnit: z.union([z.number(), z.string()]).transform((v) => Number(v)).default(0),
   notes: z.string().optional().nullable(),
+  imageUrl: z.string().optional().nullable(),
 });
 
 // GET /api/store-consumables - List paginated consumables + recent issue logs
@@ -51,16 +67,21 @@ router.get(
 
       return res.json({
         success: true,
-        data: items.map((c) => ({
-          ...c,
-          totalInward: Number(c.totalInward),
-          totalIssued: Number(c.totalIssued),
-          currentStock: Number(c.currentStock),
-          minStock: Number(c.minStock),
-          avgCostPerUnit: Number(c.avgCostPerUnit),
-          lastInwardDate: c.lastInwardDate ? c.lastInwardDate.toISOString().split('T')[0] : undefined,
-          lastIssuedDate: c.lastIssuedDate ? c.lastIssuedDate.toISOString().split('T')[0] : undefined,
-        })),
+        data: items.map((c) => {
+          const parsedMeta = extractImageFromNotes(c.notes);
+          return {
+            ...c,
+            notes: parsedMeta.notes,
+            imageUrl: parsedMeta.imageUrl,
+            totalInward: Number(c.totalInward),
+            totalIssued: Number(c.totalIssued),
+            currentStock: Number(c.currentStock),
+            minStock: Number(c.minStock),
+            avgCostPerUnit: Number(c.avgCostPerUnit),
+            lastInwardDate: c.lastInwardDate ? c.lastInwardDate.toISOString().split('T')[0] : undefined,
+            lastIssuedDate: c.lastIssuedDate ? c.lastIssuedDate.toISOString().split('T')[0] : undefined,
+          };
+        }),
         issueLogs: logs.map((l) => ({
           ...l,
           quantity: Number(l.quantity),
@@ -99,14 +120,17 @@ router.post(
           minStock: d.minStock,
           avgCostPerUnit: d.avgCostPerUnit,
           lastInwardDate: d.totalInward > 0 ? new Date() : null,
-          notes: d.notes || null,
+          notes: mergeImageIntoNotes(d.notes, d.imageUrl),
           createdBy: (req as any).user?.id || null,
         },
       });
+      const parsedMeta = extractImageFromNotes(created.notes);
       return res.status(201).json({
         success: true,
         data: {
           ...created,
+          notes: parsedMeta.notes,
+          imageUrl: parsedMeta.imageUrl,
           totalInward: Number(created.totalInward),
           totalIssued: Number(created.totalIssued),
           currentStock: Number(created.currentStock),
@@ -148,13 +172,22 @@ router.put(
           currentStock,
           minStock: b.minStock !== undefined ? Number(b.minStock) : Number(existing.minStock),
           avgCostPerUnit: b.avgCostPerUnit !== undefined ? Number(b.avgCostPerUnit) : Number(existing.avgCostPerUnit),
-          notes: b.notes !== undefined ? b.notes : existing.notes,
+          notes:
+            b.imageUrl !== undefined || b.notes !== undefined
+              ? mergeImageIntoNotes(
+                  b.notes !== undefined ? b.notes : extractImageFromNotes(existing.notes).notes,
+                  b.imageUrl !== undefined ? b.imageUrl : extractImageFromNotes(existing.notes).imageUrl
+                )
+              : existing.notes,
         },
       });
+      const parsedMeta = extractImageFromNotes(updated.notes);
       return res.json({
         success: true,
         data: {
           ...updated,
+          notes: parsedMeta.notes,
+          imageUrl: parsedMeta.imageUrl,
           totalInward: Number(updated.totalInward),
           totalIssued: Number(updated.totalIssued),
           currentStock: Number(updated.currentStock),
