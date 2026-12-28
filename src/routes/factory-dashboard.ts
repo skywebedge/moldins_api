@@ -38,9 +38,14 @@ router.get(
       sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
       sevenDaysAgo.setHours(0, 0, 0, 0);
 
+      const monthStart = new Date();
+      monthStart.setDate(1);
+      monthStart.setHours(0, 0, 0, 0);
+
       // Execute all dashboard queries concurrently in parallel with narrow column selects
       const [
         todayProdAgg,
+        monthProdAgg,
         todayChallans,
         todayBreakageAgg,
         rawMaterials,
@@ -53,6 +58,13 @@ router.get(
             productionDate: { gte: todayStart, lte: todayEnd },
           },
           _sum: { piecesProduced: true, balanceProduction: true },
+        }),
+        prisma.dailyProduction.aggregate({
+          where: {
+            deletedAt: null,
+            productionDate: { gte: monthStart, lte: todayEnd },
+          },
+          _sum: { piecesProduced: true },
         }),
         prisma.deliveryChallan.findMany({
           where: {
@@ -99,6 +111,7 @@ router.get(
 
       // 1. Production Calculations
       const productionToday = Number(todayProdAgg._sum.piecesProduced || 0);
+      const monthlyProduction = Number(monthProdAgg._sum.piecesProduced || 0);
       const targetBalance = Number(todayProdAgg._sum.balanceProduction || 0);
 
       // 2. Dispatch Calculations
@@ -161,6 +174,7 @@ router.get(
       const responsePayload = {
         kpis: {
           productionToday,
+          monthlyProduction,
           targetBalance,
           dispatchToday,
           breakageToday,

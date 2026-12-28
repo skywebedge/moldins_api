@@ -36,6 +36,8 @@ router.get(
         rentals,
         electricityExpenses,
         dailyExpenses,
+        dailyProductions,
+        contractorParties,
       ] = await Promise.all([
         prisma.materialEntry.findMany({ where: { deletedAt: null } }),
         prisma.subContractorLedger.findMany({ where: { deletedAt: null } }),
@@ -43,11 +45,39 @@ router.get(
         prisma.factoryRental.findMany({ where: { deletedAt: null } }),
         prisma.electricityReading.findMany({ where: { deletedAt: null } }),
         prisma.dailyExpense.findMany({ where: { deletedAt: null } }),
+        prisma.dailyProduction.findMany({
+          where: { deletedAt: null, subContractLabour: { not: null } },
+          select: { labourAmount: true },
+        }),
+        prisma.party.findMany({
+          where: { deletedAt: null, type: 'SUB_CONTRACTOR' },
+          select: { name: true },
+        }),
       ]);
 
       const rawMaterialSpent = inwardEntries.reduce((s, m) => s + Number(m.amount || 0), 0);
-      const subContractSpent = subContractWorks.reduce((s, c) => s + Number(c.paidAmount || 0), 0);
-      const maintenanceSpent = maintenances.reduce((s, m) => s + Number(m.totalAmount || 0), 0);
+
+      // Sub-Contractor total = SubContractorLedger work/paid + Daily Expense contractor payments + Daily Production labour
+      const subLedgerWork = subContractWorks.reduce((s, c) => s + Number(c.workAmount || 0), 0);
+      const subLedgerPaid = subContractWorks.reduce((s, c) => s + Number(c.paidAmount || 0), 0);
+      const prodLabourTotal = dailyProductions.reduce((s, p) => s + Number(p.labourAmount || 0), 0);
+      const contractorNames = contractorParties.map((c) => c.name.trim().toLowerCase()).filter(Boolean);
+      const subExpensePaid = dailyExpenses
+        .filter((d) => {
+          if ((d.remarks || '').includes('[SubContractor:')) return false;
+          const txt = `${d.expenseHead || ''} ${d.remarks || ''}`.toLowerCase();
+          return contractorNames.some((n) => txt.includes(n));
+        })
+        .reduce((s, d) => s + Number(d.amount || 0), 0);
+      const subContractSpent = Math.max(subLedgerWork, subLedgerPaid) + prodLabourTotal + subExpensePaid;
+
+      // Machine Maintenance = FactoryMaintenance + DailyExpense maintenance/repair/spare rows
+      const maintDirect = maintenances.reduce((s, m) => s + Number(m.totalAmount || 0), 0);
+      const maintExpenses = dailyExpenses
+        .filter((d) => /maint|repair|spare|मरम्मत/i.test(`${d.expenseHead || ''} ${d.remarks || ''}`))
+        .reduce((s, d) => s + Number(d.amount || 0), 0);
+      const maintenanceSpent = maintDirect + maintExpenses;
+
       const rentalSpent = rentals.reduce((s, r) => s + Number(r.totalAmount || 0), 0);
       const electricitySpent = electricityExpenses.reduce((s, e) => s + Number(e.billExpense || 0), 0);
       const pettyExpensesSpent = dailyExpenses.reduce((s, d) => s + Number(d.amount || 0), 0);
