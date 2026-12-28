@@ -14,6 +14,8 @@ const router = express_1.default.Router();
 const dailyExpenseSchema = zod_1.z.object({
     expenseDate: zod_1.z.string().optional(),
     expenseHead: zod_1.z.string().min(1, 'खर्च का मद / हेड आवश्यक है (Expense head is required)'),
+    subHead: zod_1.z.string().optional().nullable(),
+    purchaseBillId: zod_1.z.string().optional().nullable(),
     amount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).refine((v) => Number(v) > 0, {
         message: 'राशि शून्य से अधिक होनी चाहिए',
     }),
@@ -85,17 +87,47 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
             return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message });
         }
         const data = parsed.data;
-        const expense = await prisma_1.default.dailyExpense.create({
-            data: {
-                expenseDate: data.expenseDate ? new Date(data.expenseDate) : new Date(),
-                expenseHead: data.expenseHead,
-                amount: new client_1.Prisma.Decimal(data.amount),
-                paidBy: data.paidBy,
-                paymentMode: data.paymentMode,
-                receiptPhotoUrl: data.receiptPhotoUrl,
-                remarks: data.remarks,
-                createdBy: req.user?.name,
-            },
+        const combinedHead = data.subHead && data.subHead.trim()
+            ? `${data.expenseHead.trim()} — ${data.subHead.trim()}`
+            : data.expenseHead.trim();
+        const expense = await prisma_1.default.$transaction(async (tx) => {
+            let finalRemarks = data.remarks || '';
+            if (data.purchaseBillId) {
+                const bill = await tx.purchaseBill.findUnique({
+                    where: { id: data.purchaseBillId },
+                });
+                if (bill && !bill.deletedAt) {
+                    const pbTag = `[PurchaseBill:${bill.id}]`;
+                    if (!finalRemarks.includes(pbTag)) {
+                        finalRemarks = `${pbTag} Bill #${bill.billNumber || '—'} (${bill.partyName})${finalRemarks ? ` | ${finalRemarks}` : ''}`;
+                    }
+                    await tx.paymentTransaction.create({
+                        data: {
+                            date: data.expenseDate ? new Date(data.expenseDate) : new Date(),
+                            partyName: bill.partyName,
+                            type: 'OUTWARD_PAYMENT',
+                            category: 'PURCHASE_BILL_PAYMENT',
+                            amount: new client_1.Prisma.Decimal(data.amount),
+                            paymentMode: String(data.paymentMode || 'CASH'),
+                            referenceNo: bill.billNumber || bill.id.slice(-6),
+                            remarks: `Paid via Daily Expense (${combinedHead})${data.remarks ? ` - ${data.remarks}` : ''}`,
+                            createdBy: req.user?.name || null,
+                        },
+                    });
+                }
+            }
+            return tx.dailyExpense.create({
+                data: {
+                    expenseDate: data.expenseDate ? new Date(data.expenseDate) : new Date(),
+                    expenseHead: combinedHead,
+                    amount: new client_1.Prisma.Decimal(data.amount),
+                    paidBy: data.paidBy,
+                    paymentMode: data.paymentMode,
+                    receiptPhotoUrl: data.receiptPhotoUrl,
+                    remarks: finalRemarks || null,
+                    createdBy: req.user?.name,
+                },
+            });
         });
         return res.status(201).json({
             success: true,

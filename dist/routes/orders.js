@@ -12,7 +12,20 @@ const pagination_1 = require("../utils/pagination");
 const productGradeSync_1 = require("../utils/productGradeSync");
 const deleteHelper_1 = require("../utils/deleteHelper");
 const auditHelper_1 = require("../utils/auditHelper");
+const factory_dashboard_1 = require("./factory-dashboard");
+const production_capacity_1 = require("./production-capacity");
 const router = express_1.default.Router();
+router.use((req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+        res.on('finish', () => {
+            if (res.statusCode < 400) {
+                (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+                (0, production_capacity_1.invalidateCapacityKpisCache)();
+            }
+        });
+    }
+    next();
+});
 const orderItemSchema = zod_1.z.object({
     productId: zod_1.z.string().min(1, 'उत्पाद चुनना आवश्यक है (Product is required)'),
     orderedQty: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).refine((v) => Number(v) > 0, {

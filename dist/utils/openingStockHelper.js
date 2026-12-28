@@ -79,9 +79,33 @@ async function computeSyncedStock(tx, itemType, itemId) {
         if (prod?.unit)
             targetUnit = prod.unit;
     }
+    const trackedRefTypes = new Set(['PRODUCTION', 'DAILY_PRODUCTION', 'DELIVERY_CHALLAN', 'MATERIAL_ENTRY', 'MOULD_BREAKAGE']);
+    const orphanProdIds = movements.filter((m) => (m.referenceType === 'PRODUCTION' || m.referenceType === 'DAILY_PRODUCTION') && m.referenceId).map((m) => m.referenceId);
+    const orphanChallanIds = movements.filter((m) => m.referenceType === 'DELIVERY_CHALLAN' && m.referenceId).map((m) => m.referenceId);
+    const orphanEntryIds = movements.filter((m) => m.referenceType === 'MATERIAL_ENTRY' && m.referenceId).map((m) => m.referenceId);
+    const orphanBreakageIds = movements.filter((m) => m.referenceType === 'MOULD_BREAKAGE' && m.referenceId).map((m) => m.referenceId);
+    const [activeProds, activeChallans, activeEntries, activeBreakages] = await Promise.all([
+        orphanProdIds.length ? tx.dailyProduction.findMany({ where: { id: { in: orphanProdIds }, deletedAt: null }, select: { id: true } }) : [],
+        orphanChallanIds.length ? tx.deliveryChallan.findMany({ where: { id: { in: orphanChallanIds }, deletedAt: null }, select: { id: true } }) : [],
+        orphanEntryIds.length ? tx.materialEntry.findMany({ where: { id: { in: orphanEntryIds }, deletedAt: null }, select: { id: true } }) : [],
+        orphanBreakageIds.length ? tx.mouldBreakage.findMany({ where: { id: { in: orphanBreakageIds }, deletedAt: null }, select: { id: true } }) : [],
+    ]);
+    const activeRefSet = new Set([
+        ...activeProds.map((p) => `PRODUCTION:${p.id}`),
+        ...activeProds.map((p) => `DAILY_PRODUCTION:${p.id}`),
+        ...activeChallans.map((c) => `DELIVERY_CHALLAN:${c.id}`),
+        ...activeEntries.map((e) => `MATERIAL_ENTRY:${e.id}`),
+        ...activeBreakages.map((b) => `MOULD_BREAKAGE:${b.id}`),
+    ]);
     const openingMov = movements.find((m) => m.referenceType === 'OPENING_STOCK');
     if (!openingMov) {
-        const total = movements.reduce((sum, m) => sum + normalizeMovementQty(Number(m.quantity) || 0, m.unit, targetUnit, kgFactor), 0);
+        const total = movements.reduce((sum, m) => {
+            const rk = m.referenceType && m.referenceId ? `${m.referenceType}:${m.referenceId}` : '';
+            if (m.referenceType && trackedRefTypes.has(m.referenceType) && m.referenceId && !activeRefSet.has(rk)) {
+                return sum;
+            }
+            return sum + normalizeMovementQty(Number(m.quantity) || 0, m.unit, targetUnit, kgFactor);
+        }, 0);
         return new client_1.Prisma.Decimal(Math.round((total + Number.EPSILON) * 100) / 100);
     }
     const openingDateKey = toDateKey(openingMov.createdAt);
@@ -106,16 +130,12 @@ async function computeSyncedStock(tx, itemType, itemId) {
     breakages.forEach((b) => refDateMap.set(`MOULD_BREAKAGE:${b.id}`, toDateKey(b.breakageDate)));
     let total = 0;
     for (const m of movements) {
-        const qty = normalizeMovementQty(Number(m.quantity) || 0, m.unit, targetUnit, kgFactor);
-        if (m.referenceType === 'OPENING_STOCK') {
-            total += qty;
+        const rk = m.referenceType && m.referenceId ? `${m.referenceType}:${m.referenceId}` : '';
+        if (m.referenceType && trackedRefTypes.has(m.referenceType) && m.referenceId && !activeRefSet.has(rk)) {
             continue;
         }
-        const refKey = m.referenceType && m.referenceId ? `${m.referenceType}:${m.referenceId}` : '';
-        const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(m.createdAt);
-        if (!openingDateKey || !movDate || movDate >= openingDateKey) {
-            total += qty;
-        }
+        const qty = normalizeMovementQty(Number(m.quantity) || 0, m.unit, targetUnit, kgFactor);
+        total += qty;
     }
     return new client_1.Prisma.Decimal(Math.round((total + Number.EPSILON) * 100) / 100);
 }

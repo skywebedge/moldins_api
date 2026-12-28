@@ -7,8 +7,23 @@ const express_1 = require("express");
 const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const nameCheck_1 = require("../utils/nameCheck");
 const pagination_1 = require("../utils/pagination");
 const router = (0, express_1.Router)();
+function extractImageFromNotes(rawNotes) {
+    const txt = String(rawNotes || '');
+    const match = txt.match(/\[IMG:([^\]]+)\]/);
+    const imageUrl = match ? match[1].trim() : null;
+    const cleanNotes = txt.replace(/\[IMG:[^\]]+\]/g, '').trim() || null;
+    return { notes: cleanNotes, imageUrl };
+}
+function mergeImageIntoNotes(rawNotes, imageUrl) {
+    const cleanNotes = String(rawNotes || '').replace(/\[IMG:[^\]]+\]/g, '').trim();
+    const cleanImg = String(imageUrl || '').trim();
+    if (!cleanImg)
+        return cleanNotes || null;
+    return cleanNotes ? `[IMG:${cleanImg}] ${cleanNotes}` : `[IMG:${cleanImg}]`;
+}
 const consumableSchema = zod_1.z.object({
     name: zod_1.z.string().min(1),
     nameHindi: zod_1.z.string().optional().nullable(),
@@ -19,6 +34,7 @@ const consumableSchema = zod_1.z.object({
     minStock: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).transform((v) => Number(v)).default(0),
     avgCostPerUnit: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).transform((v) => Number(v)).default(0),
     notes: zod_1.z.string().optional().nullable(),
+    imageUrl: zod_1.z.string().optional().nullable(),
 });
 // GET /api/store-consumables - List paginated consumables + recent issue logs
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
@@ -47,16 +63,21 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
         ]);
         return res.json({
             success: true,
-            data: items.map((c) => ({
-                ...c,
-                totalInward: Number(c.totalInward),
-                totalIssued: Number(c.totalIssued),
-                currentStock: Number(c.currentStock),
-                minStock: Number(c.minStock),
-                avgCostPerUnit: Number(c.avgCostPerUnit),
-                lastInwardDate: c.lastInwardDate ? c.lastInwardDate.toISOString().split('T')[0] : undefined,
-                lastIssuedDate: c.lastIssuedDate ? c.lastIssuedDate.toISOString().split('T')[0] : undefined,
-            })),
+            data: items.map((c) => {
+                const parsedMeta = extractImageFromNotes(c.notes);
+                return {
+                    ...c,
+                    notes: parsedMeta.notes,
+                    imageUrl: parsedMeta.imageUrl,
+                    totalInward: Number(c.totalInward),
+                    totalIssued: Number(c.totalIssued),
+                    currentStock: Number(c.currentStock),
+                    minStock: Number(c.minStock),
+                    avgCostPerUnit: Number(c.avgCostPerUnit),
+                    lastInwardDate: c.lastInwardDate ? c.lastInwardDate.toISOString().split('T')[0] : undefined,
+                    lastIssuedDate: c.lastIssuedDate ? c.lastIssuedDate.toISOString().split('T')[0] : undefined,
+                };
+            }),
             issueLogs: logs.map((l) => ({
                 ...l,
                 quantity: Number(l.quantity),
@@ -77,6 +98,17 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
             return res.status(400).json({ success: false, message: parsed.error.issues[0]?.message || 'Invalid consumable item' });
         }
         const d = parsed.data;
+        const existingCons = await prisma_1.default.storeConsumable.findMany({
+            where: { deletedAt: null },
+            select: { id: true, name: true },
+        });
+        const dupCons = (0, nameCheck_1.findDuplicateName)(d.name, existingCons);
+        if (dupCons) {
+            return res.status(409).json({
+                success: false,
+                message: `इस नाम से आइटम पहले से मौजूद है: "${dupCons.name}" (Duplicate item not allowed)`,
+            });
+        }
         const currentStock = Math.max(0, d.totalInward - d.totalIssued);
         const created = await prisma_1.default.storeConsumable.create({
             data: {
@@ -90,14 +122,17 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
                 minStock: d.minStock,
                 avgCostPerUnit: d.avgCostPerUnit,
                 lastInwardDate: d.totalInward > 0 ? new Date() : null,
-                notes: d.notes || null,
+                notes: mergeImageIntoNotes(d.notes, d.imageUrl),
                 createdBy: req.user?.id || null,
             },
         });
+        const parsedMeta = extractImageFromNotes(created.notes);
         return res.status(201).json({
             success: true,
             data: {
                 ...created,
+                notes: parsedMeta.notes,
+                imageUrl: parsedMeta.imageUrl,
                 totalInward: Number(created.totalInward),
                 totalIssued: Number(created.totalIssued),
                 currentStock: Number(created.currentStock),
@@ -133,13 +168,18 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 currentStock,
                 minStock: b.minStock !== undefined ? Number(b.minStock) : Number(existing.minStock),
                 avgCostPerUnit: b.avgCostPerUnit !== undefined ? Number(b.avgCostPerUnit) : Number(existing.avgCostPerUnit),
-                notes: b.notes !== undefined ? b.notes : existing.notes,
+                notes: b.imageUrl !== undefined || b.notes !== undefined
+                    ? mergeImageIntoNotes(b.notes !== undefined ? b.notes : extractImageFromNotes(existing.notes).notes, b.imageUrl !== undefined ? b.imageUrl : extractImageFromNotes(existing.notes).imageUrl)
+                    : existing.notes,
             },
         });
+        const parsedMeta = extractImageFromNotes(updated.notes);
         return res.json({
             success: true,
             data: {
                 ...updated,
+                notes: parsedMeta.notes,
+                imageUrl: parsedMeta.imageUrl,
                 totalInward: Number(updated.totalInward),
                 totalIssued: Number(updated.totalIssued),
                 currentStock: Number(updated.currentStock),

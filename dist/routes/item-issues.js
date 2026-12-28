@@ -13,6 +13,7 @@ const router = express_1.default.Router();
 const itemIssueSchema = zod_1.z.object({
     item: zod_1.z.string().min(1, 'सामान / टूल का नाम आवश्यक है'),
     consumableId: zod_1.z.string().optional().nullable(),
+    quantity: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional().default(1),
     issuedTo: zod_1.z.string().min(1, 'प्राप्तकर्ता व्यक्ति का नाम आवश्यक है'),
     issueDate: zod_1.z.string().optional(),
     returnDate: zod_1.z.string().optional().nullable(),
@@ -77,19 +78,53 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
             return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message });
         }
         const data = parsed.data;
-        const record = await prisma_1.default.itemIssue.create({
-            data: {
-                item: data.item,
-                consumableId: data.consumableId || null,
-                issuedTo: data.issuedTo,
-                issueDate: data.issueDate ? new Date(data.issueDate) : new Date(),
-                returnDate: data.isConsumable ? null : data.returnDate ? new Date(data.returnDate) : null,
-                status: client_1.IssueStatus.ISSUED,
-                isConsumable: Boolean(data.isConsumable),
-                remarks: data.remarks,
-                photoUrl: data.photoUrl || null,
-                createdBy: req.user?.name,
-            },
+        const issueQty = Math.max(0.01, Number(data.quantity || 1));
+        const issueDateObj = data.issueDate ? new Date(data.issueDate) : new Date();
+        const record = await prisma_1.default.$transaction(async (tx) => {
+            if (data.consumableId) {
+                const cons = await tx.storeConsumable.findUnique({
+                    where: { id: data.consumableId },
+                });
+                if (cons && !cons.deletedAt) {
+                    const curStock = Number(cons.currentStock || 0);
+                    const newStock = Math.max(0, Math.round((curStock - issueQty + Number.EPSILON) * 100) / 100);
+                    const newIssued = Math.round((Number(cons.totalIssued || 0) + issueQty + Number.EPSILON) * 100) / 100;
+                    await tx.storeConsumable.update({
+                        where: { id: cons.id },
+                        data: {
+                            currentStock: new client_1.Prisma.Decimal(newStock),
+                            totalIssued: new client_1.Prisma.Decimal(newIssued),
+                            lastIssuedDate: issueDateObj,
+                        },
+                    });
+                    await tx.consumableIssueLog.create({
+                        data: {
+                            consumableId: cons.id,
+                            itemName: cons.name,
+                            issuedTo: data.issuedTo,
+                            quantity: new client_1.Prisma.Decimal(issueQty),
+                            unit: cons.unit || 'Nos',
+                            date: issueDateObj,
+                            purpose: data.remarks || 'Product Issue Register',
+                            createdBy: req.user?.name || null,
+                        },
+                    });
+                }
+            }
+            return tx.itemIssue.create({
+                data: {
+                    item: data.item,
+                    consumableId: data.consumableId || null,
+                    issuedTo: data.issuedTo,
+                    issueDate: issueDateObj,
+                    returnDate: data.isConsumable ? null : data.returnDate ? new Date(data.returnDate) : null,
+                    status: client_1.IssueStatus.ISSUED,
+                    isConsumable: Boolean(data.isConsumable),
+                    remarks: data.remarks,
+                    photoUrl: data.photoUrl || null,
+                    createdBy: req.user?.name,
+                },
+            });
         });
         return res.status(201).json({
             success: true,
@@ -164,13 +199,27 @@ router.put('/:id/return', auth_1.requireAuth, (0, auth_1.requirePermission)('can
         if (!existing || existing.deletedAt) {
             return res.status(404).json({ success: false, error: 'इश्यू रिकॉर्ड नहीं मिला' });
         }
-        const updated = await prisma_1.default.itemIssue.update({
-            where: { id },
-            data: {
-                status: client_1.IssueStatus.RETURNED,
-                returnDate: new Date(),
-                remarks: remarks || existing.remarks,
-            },
+        const updated = await prisma_1.default.$transaction(async (tx) => {
+            const resIssue = await tx.itemIssue.update({
+                where: { id },
+                data: {
+                    status: client_1.IssueStatus.RETURNED,
+                    returnDate: new Date(),
+                    remarks: remarks || existing.remarks,
+                },
+            });
+            if (existing.consumableId && !existing.isConsumable && existing.status === client_1.IssueStatus.ISSUED) {
+                const cons = await tx.storeConsumable.findUnique({ where: { id: existing.consumableId } });
+                if (cons && !cons.deletedAt) {
+                    await tx.storeConsumable.update({
+                        where: { id: cons.id },
+                        data: {
+                            currentStock: new client_1.Prisma.Decimal(Number(cons.currentStock || 0) + 1),
+                        },
+                    });
+                }
+            }
+            return resIssue;
         });
         return res.json({
             success: true,

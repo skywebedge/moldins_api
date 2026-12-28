@@ -10,6 +10,7 @@ const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const deleteHelper_1 = require("../utils/deleteHelper");
+const nameCheck_1 = require("../utils/nameCheck");
 const router = express_1.default.Router();
 function normalizePartyType(val) {
     if (typeof val !== 'string')
@@ -123,6 +124,17 @@ router.post('/', auth_1.requireAuth, async (req, res) => {
             });
         }
         const { name, nameHindi, type, phone, email, address, gstin, pan, aadharNumber, aadharPhotoUrl, panPhotoUrl, bankPassbookPhotoUrl, openingBalance, creditLimit, } = parsed.data;
+        const existingParties = await prisma_1.default.party.findMany({
+            where: { deletedAt: null, type },
+            select: { id: true, name: true },
+        });
+        const dupParty = (0, nameCheck_1.findDuplicateName)(name, existingParties);
+        if (dupParty) {
+            return res.status(409).json({
+                success: false,
+                message: `इस नाम से पार्टी पहले से मौजूद है: "${dupParty.name}" (Duplicate party not allowed)`,
+            });
+        }
         const openingDec = toDecimalOrZero(openingBalance);
         const creditDec = toDecimalOrZero(creditLimit);
         const party = await prisma_1.default.party.create({

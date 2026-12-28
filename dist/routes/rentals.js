@@ -14,14 +14,14 @@ const router = express_1.default.Router();
 const rentalSchema = zod_1.z.object({
     rentalDate: zod_1.z.string().optional(),
     itemRented: zod_1.z.string().min(1, 'किराए पर ली/दी गई वस्तु का नाम आवश्यक है (Item name is required)'),
-    ratePerDay: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).refine((v) => Number(v) > 0, {
-        message: 'प्रति दिन / प्रति घंटा दर शून्य से अधिक होनी चाहिए',
+    ratePerDay: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).refine((v) => Number(v) >= 0, {
+        message: 'दर शून्य या उससे अधिक होनी चाहिए',
     }),
     fromDate: zod_1.z.string().min(1, 'प्रारंभ दिनांक आवश्यक है (From date is required)'),
     toDate: zod_1.z.string().min(1, 'अंतिम दिनांक आवश्यक है (To date is required)'),
     totalDays: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional(),
     totalAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional(),
-    billingType: zod_1.z.enum(['DAILY', 'HOURLY']).optional(),
+    billingType: zod_1.z.enum(['DAILY', 'HOURLY', 'IN_HOUSE_TIMING']).optional(),
     paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CASH),
     photoUrl: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
@@ -68,34 +68,39 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             prisma_1.default.factoryRental.count({ where }),
             prisma_1.default.dailyExpense.findMany({
                 where: { deletedAt: null },
-                select: { id: true, expenseDate: true, expenseHead: true, amount: true, remarks: true },
+                select: { id: true, expenseDate: true, expenseHead: true, amount: true, remarks: true, paymentMode: true, paidBy: true },
             }),
             prisma_1.default.factoryMaintenance.findMany({
                 where: { deletedAt: null },
-                select: { id: true, maintenanceDate: true, itemMachine: true, totalAmount: true, workDone: true },
+                select: { id: true, maintenanceDate: true, itemMachine: true, totalAmount: true, workDone: true, paymentMode: true, remarks: true },
             }),
         ]);
         const dieselExpenses = dailyExpenses.filter((e) => {
             const text = `${e.expenseHead || ''} ${e.remarks || ''}`.toLowerCase();
             return text.includes('diesel') || text.includes('डीजल');
         });
+        const normToken = (s) => (s || '').toLowerCase().replace(/[\s\-_]+/g, '');
+        const matchesMachine = (itemRaw, targetRaw) => {
+            const item = itemRaw.trim().toLowerCase();
+            const target = targetRaw.trim().toLowerCase();
+            if (!item || item.length < 2 || !target)
+                return false;
+            if (target.includes(item) || item.includes(target))
+                return true;
+            const itemNorm = normToken(item);
+            const targetNorm = normToken(target);
+            if (itemNorm.length >= 3 && (targetNorm.includes(itemNorm) || itemNorm.includes(targetNorm)))
+                return true;
+            // Match significant tokens like vehicle numbers (e.g. "1166", "RJ20RB1166")
+            const tokens = item.split(/[\s\-_/(),]+/).filter((t) => t.length >= 4 && /\d/.test(t));
+            return tokens.some((t) => targetNorm.includes(normToken(t)));
+        };
         const enrichedRentals = rentals.map((r) => {
-            const itemKey = (r.itemRented || '').trim().toLowerCase();
             const dieselAmount = dieselExpenses
-                .filter((e) => {
-                if (!itemKey || itemKey.length < 2)
-                    return false;
-                const text = `${e.expenseHead || ''} ${e.remarks || ''}`.toLowerCase();
-                return text.includes(itemKey) || itemKey.includes((e.expenseHead || '').trim().toLowerCase());
-            })
+                .filter((e) => matchesMachine(r.itemRented || '', `${e.expenseHead || ''} ${e.remarks || ''}`))
                 .reduce((s, e) => s + Number(e.amount || 0), 0);
             const maintenanceAmount = maintenances
-                .filter((m) => {
-                if (!itemKey || itemKey.length < 2)
-                    return false;
-                const mach = (m.itemMachine || '').trim().toLowerCase();
-                return mach && (mach.includes(itemKey) || itemKey.includes(mach));
-            })
+                .filter((m) => matchesMachine(r.itemRented || '', m.itemMachine || ''))
                 .reduce((s, m) => s + Number(m.totalAmount || 0), 0);
             return {
                 ...r,
@@ -103,11 +108,49 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 maintenanceAmount,
             };
         });
+        const dieselLogRows = [
+            ...dieselExpenses.map((e) => ({
+                id: `diesel_exp_${e.id}`,
+                rentalDate: e.expenseDate,
+                fromDate: e.expenseDate,
+                toDate: e.expenseDate,
+                itemRented: e.expenseHead || 'Diesel Entry',
+                ratePerDay: 0,
+                totalDays: 0,
+                totalAmount: 0,
+                dieselAmount: Number(e.amount || 0),
+                maintenanceAmount: 0,
+                paymentMode: e.paymentMode || 'CASH',
+                remarks: `Diesel (${e.paidBy || 'Expense'})${e.remarks ? ` — ${e.remarks}` : ''}`,
+                isDieselLog: true,
+            })),
+            ...maintenances
+                .filter((m) => {
+                const txt = `${m.itemMachine || ''} ${m.workDone || ''} ${m.remarks || ''}`;
+                return /diesel|डीजल/i.test(txt) && !/repair|maint|service|belt|bearing|मरम्मत/i.test(txt);
+            })
+                .map((m) => ({
+                id: `diesel_maint_${m.id}`,
+                rentalDate: m.maintenanceDate,
+                fromDate: m.maintenanceDate,
+                toDate: m.maintenanceDate,
+                itemRented: m.itemMachine || 'Diesel Entry',
+                ratePerDay: 0,
+                totalDays: 0,
+                totalAmount: 0,
+                dieselAmount: Number(m.totalAmount || 0),
+                maintenanceAmount: 0,
+                paymentMode: m.paymentMode || 'CREDIT',
+                remarks: `Diesel — ${m.workDone || m.remarks || 'Diesel Entry'}`,
+                isDieselLog: true,
+            })),
+        ];
+        const allCombined = [...enrichedRentals, ...dieselLogRows].sort((a, b) => new Date(b.rentalDate).getTime() - new Date(a.rentalDate).getTime());
         return res.json({
             success: true,
-            data: enrichedRentals,
-            total,
-            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total),
+            data: allCombined,
+            total: total + dieselLogRows.length,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total + dieselLogRows.length),
         });
     }
     catch (error) {
@@ -126,10 +169,12 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
         const finalDays = data.totalDays !== undefined && Number(data.totalDays) > 0
             ? Number(data.totalDays)
             : calculatedDays;
-        const rate = Number(data.ratePerDay);
-        const totalAmount = data.totalAmount !== undefined && Number(data.totalAmount) > 0
-            ? new client_1.Prisma.Decimal(Number(data.totalAmount))
-            : new client_1.Prisma.Decimal(finalDays * rate);
+        const rate = Number(data.ratePerDay || 0);
+        const totalAmount = data.billingType === 'IN_HOUSE_TIMING'
+            ? new client_1.Prisma.Decimal(Number(data.totalAmount || 0))
+            : data.totalAmount !== undefined && Number(data.totalAmount) > 0
+                ? new client_1.Prisma.Decimal(Number(data.totalAmount))
+                : new client_1.Prisma.Decimal(finalDays * rate);
         const rental = await prisma_1.default.factoryRental.create({
             data: {
                 rentalDate: data.rentalDate ? new Date(data.rentalDate) : new Date(),
@@ -211,9 +256,19 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
 router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
     try {
         const { id } = req.params;
-        await prisma_1.default.factoryRental.delete({
-            where: { id },
-        });
+        const existing = await prisma_1.default.factoryRental.findUnique({ where: { id } });
+        if (!existing || existing.deletedAt) {
+            return res.json({ success: true, message: 'किराया रिकॉर्ड हटाया गया' });
+        }
+        try {
+            await prisma_1.default.factoryRental.delete({ where: { id } });
+        }
+        catch {
+            await prisma_1.default.factoryRental.update({
+                where: { id },
+                data: { deletedAt: new Date() },
+            });
+        }
         return res.json({ success: true, message: 'किराया रिकॉर्ड हटाया गया' });
     }
     catch (error) {

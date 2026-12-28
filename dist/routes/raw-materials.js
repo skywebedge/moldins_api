@@ -12,7 +12,21 @@ const pagination_1 = require("../utils/pagination");
 const deleteHelper_1 = require("../utils/deleteHelper");
 const auditHelper_1 = require("../utils/auditHelper");
 const openingStockHelper_1 = require("../utils/openingStockHelper");
+const nameCheck_1 = require("../utils/nameCheck");
+const factory_dashboard_1 = require("./factory-dashboard");
+const production_capacity_1 = require("./production-capacity");
 const router = express_1.default.Router();
+router.use((req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+        res.on('finish', () => {
+            if (res.statusCode < 400) {
+                (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+                (0, production_capacity_1.invalidateCapacityKpisCache)();
+            }
+        });
+    }
+    next();
+});
 const rawMaterialSchema = zod_1.z.object({
     name: zod_1.z.string().min(2, 'Material ka naam kam se kam 2 akshar ka hona chahiye'),
     nameHindi: zod_1.z.string().optional().nullable(),
@@ -328,6 +342,17 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
             });
         }
         const { name, nameHindi, categoryId, unit, minStock, openingStock, avgPurchaseRate, imageUrl } = parsed.data;
+        const existingMaterials = await prisma_1.default.rawMaterial.findMany({
+            where: { deletedAt: null },
+            select: { id: true, name: true },
+        });
+        const dupMat = (0, nameCheck_1.findDuplicateName)(name, existingMaterials);
+        if (dupMat) {
+            return res.status(409).json({
+                success: false,
+                message: `इस नाम से कच्चा माल पहले से मौजूद है: "${dupMat.name}" (Duplicate name not allowed)`,
+            });
+        }
         const openingNum = Math.max(0, Number(openingStock) || 0);
         const material = await prisma_1.default.$transaction(async (tx) => {
             const created = await tx.rawMaterial.create({

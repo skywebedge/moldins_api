@@ -16,7 +16,7 @@ function paymentModeField(defaultMode = client_1.PaymentMode.CASH) {
         const up = String(val).toUpperCase().trim();
         if (up === 'UPI')
             return client_1.PaymentMode.ONLINE;
-        if (up === 'CHEQUE' || up === 'RTGS' || up === 'NEFT')
+        if (up === 'CHEQUE' || up === 'RTGS' || up === 'NEFT' || up === 'DEBIT' || up === 'DEBIT CARD' || up === 'DEBIT_CARD')
             return client_1.PaymentMode.BANK;
         return up;
     }, zod_1.z.nativeEnum(client_1.PaymentMode))

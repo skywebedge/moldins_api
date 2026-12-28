@@ -12,7 +12,20 @@ const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
 const auditHelper_1 = require("../utils/auditHelper");
 const openingStockHelper_1 = require("../utils/openingStockHelper");
+const factory_dashboard_1 = require("./factory-dashboard");
+const production_capacity_1 = require("./production-capacity");
 const router = express_1.default.Router();
+router.use((req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+        res.on('finish', () => {
+            if (res.statusCode < 400) {
+                (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+                (0, production_capacity_1.invalidateCapacityKpisCache)();
+            }
+        });
+    }
+    next();
+});
 const materialEntrySchema = zod_1.z.object({
     entryType: zod_1.z.nativeEnum(client_1.MaterialEntryType).default(client_1.MaterialEntryType.INWARD),
     entryDate: zod_1.z.string().optional(),
@@ -141,11 +154,15 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageSto
             : null;
         if (!rawMaterial && rawMaterialName && rawMaterialName.trim()) {
             const cleanName = rawMaterialName.trim();
+            const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+            const cleanNorm = norm(cleanName);
             const allActive = await prisma_1.default.rawMaterial.findMany({
                 where: { deletedAt: null },
             });
             rawMaterial =
-                allActive.find((m) => m.name.trim().toLowerCase() === cleanName.toLowerCase()) || null;
+                allActive.find((m) => m.name.trim().toLowerCase() === cleanName.toLowerCase()) ||
+                    allActive.find((m) => cleanNorm && norm(m.name) === cleanNorm) ||
+                    null;
             if (!rawMaterial) {
                 let defaultCat = await prisma_1.default.materialCategory.findFirst({
                     where: { deletedAt: null },

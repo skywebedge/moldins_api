@@ -3,18 +3,89 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.uploadsDir = void 0;
+exports.legacyUploadsDir = exports.uploadsDir = void 0;
+exports.serveUploadedFileFallback = serveUploadedFileFallback;
 const express_1 = __importDefault(require("express"));
 const multer_1 = __importDefault(require("multer"));
 const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
+const os_1 = __importDefault(require("os"));
 const auth_1 = require("../middleware/auth");
 const prisma_1 = __importDefault(require("../prisma"));
+const db_1 = __importDefault(require("../db"));
 const router = express_1.default.Router();
-// Ensure uploads folder always lives inside the API root (works from src/ or dist/)
-exports.uploadsDir = path_1.default.resolve(__dirname, '../../uploads');
-if (!fs_1.default.existsSync(exports.uploadsDir)) {
-    fs_1.default.mkdirSync(exports.uploadsDir, { recursive: true });
+// Store uploads in a persistent directory outside the deploy folder so Hostinger redeploys never wipe images
+function resolvePersistentUploadsDir() {
+    const candidates = [
+        process.env.UPLOADS_DIR,
+        path_1.default.join(os_1.default.homedir(), 'moldins_uploads'),
+        path_1.default.resolve(__dirname, '../../uploads'),
+    ].filter(Boolean);
+    for (const dir of candidates) {
+        try {
+            if (!fs_1.default.existsSync(dir))
+                fs_1.default.mkdirSync(dir, { recursive: true });
+            fs_1.default.accessSync(dir, fs_1.default.constants.W_OK);
+            return dir;
+        }
+        catch {
+            continue;
+        }
+    }
+    return path_1.default.resolve(__dirname, '../../uploads');
+}
+exports.uploadsDir = resolvePersistentUploadsDir();
+exports.legacyUploadsDir = path_1.default.resolve(__dirname, '../../uploads');
+let uploadTableReady = false;
+async function ensureUploadTable() {
+    if (uploadTableReady)
+        return;
+    await db_1.default.query(`
+    CREATE TABLE IF NOT EXISTS uploaded_files (
+      filename VARCHAR(255) PRIMARY KEY,
+      mimeType VARCHAR(120) NOT NULL DEFAULT 'application/octet-stream',
+      data LONGBLOB NOT NULL,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+    uploadTableReady = true;
+}
+async function persistFileToDb(file) {
+    try {
+        if (!file || file.size > 16 * 1024 * 1024)
+            return;
+        await ensureUploadTable();
+        const buf = await fs_1.default.promises.readFile(file.path);
+        await db_1.default.query('INSERT IGNORE INTO uploaded_files (filename, mimeType, data) VALUES (?, ?, ?)', [file.filename, file.mimetype || 'application/octet-stream', buf]);
+    }
+    catch (err) {
+        console.warn('Non-blocking DB file backup warning:', err?.message);
+    }
+}
+async function serveUploadedFileFallback(req, res, next) {
+    try {
+        const filename = path_1.default.basename(String(req.params.filename || ''));
+        if (!filename)
+            return next();
+        await ensureUploadTable();
+        const [rows] = await db_1.default.query('SELECT mimeType, data FROM uploaded_files WHERE filename = ? LIMIT 1', [filename]);
+        if (!rows || rows.length === 0)
+            return next();
+        const row = rows[0];
+        // Self-heal disk cache
+        try {
+            if (!fs_1.default.existsSync(exports.uploadsDir))
+                fs_1.default.mkdirSync(exports.uploadsDir, { recursive: true });
+            await fs_1.default.promises.writeFile(path_1.default.join(exports.uploadsDir, filename), row.data);
+        }
+        catch { }
+        res.setHeader('Content-Type', row.mimeType || 'application/octet-stream');
+        res.setHeader('Cache-Control', 'public, max-age=31536000');
+        return res.send(row.data);
+    }
+    catch {
+        return next();
+    }
 }
 // Disallowed dangerous executable extensions
 const DANGEROUS_EXTENSIONS = new Set([
@@ -128,6 +199,7 @@ router.post('/', auth_1.requireAuth, (req, res) => {
             const boolGpsMissing = isGpsMissing === 'true' || isGpsMissing === true || (!numLat && !numLng);
             const captureDate = capturedAt ? new Date(capturedAt) : new Date();
             const savedFiles = await Promise.all(uploadedFiles.map(async (file) => {
+                await persistFileToDb(file);
                 const fileUrl = `/uploads/${file.filename}`;
                 const ext = path_1.default.extname(file.originalname).toLowerCase().replace('.', '');
                 let attachmentRecord = null;

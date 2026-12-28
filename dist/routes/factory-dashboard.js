@@ -32,14 +32,24 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
         const sevenDaysAgo = new Date();
         sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
         sevenDaysAgo.setHours(0, 0, 0, 0);
+        const monthStart = new Date();
+        monthStart.setDate(1);
+        monthStart.setHours(0, 0, 0, 0);
         // Execute all dashboard queries concurrently in parallel with narrow column selects
-        const [todayProdAgg, todayChallans, todayBreakageAgg, rawMaterials, weekProductions, weekChallans,] = await Promise.all([
+        const [todayProdAgg, monthProdAgg, todayChallans, monthChallans, todayBreakageAgg, monthBreakageAgg, rawMaterials, weekProductions, weekChallans,] = await Promise.all([
             prisma_1.default.dailyProduction.aggregate({
                 where: {
                     deletedAt: null,
                     productionDate: { gte: todayStart, lte: todayEnd },
                 },
                 _sum: { piecesProduced: true, balanceProduction: true },
+            }),
+            prisma_1.default.dailyProduction.aggregate({
+                where: {
+                    deletedAt: null,
+                    productionDate: { gte: monthStart, lte: todayEnd },
+                },
+                _sum: { piecesProduced: true },
             }),
             prisma_1.default.deliveryChallan.findMany({
                 where: {
@@ -48,10 +58,24 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
                 },
                 select: { id: true, items: { select: { pieces: true } } },
             }),
+            prisma_1.default.deliveryChallan.findMany({
+                where: {
+                    deletedAt: null,
+                    date: { gte: monthStart, lte: todayEnd },
+                },
+                select: { id: true, items: { select: { pieces: true } } },
+            }),
             prisma_1.default.mouldBreakage.aggregate({
                 where: {
                     deletedAt: null,
                     breakageDate: { gte: todayStart, lte: todayEnd },
+                },
+                _sum: { piecesBroken: true },
+            }),
+            prisma_1.default.mouldBreakage.aggregate({
+                where: {
+                    deletedAt: null,
+                    breakageDate: { gte: monthStart, lte: todayEnd },
                 },
                 _sum: { piecesBroken: true },
             }),
@@ -85,14 +109,20 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
         ]);
         // 1. Production Calculations
         const productionToday = Number(todayProdAgg._sum.piecesProduced || 0);
+        const monthlyProduction = Number(monthProdAgg._sum.piecesProduced || 0);
         const targetBalance = Number(todayProdAgg._sum.balanceProduction || 0);
         // 2. Dispatch Calculations
         const dispatchToday = todayChallans.reduce((sum, ch) => {
             const itPcs = ch.items.reduce((s, it) => s + Number(it.pieces || 0), 0);
             return sum + itPcs;
         }, 0);
+        const monthlyDispatch = monthChallans.reduce((sum, ch) => {
+            const itPcs = ch.items.reduce((s, it) => s + Number(it.pieces || 0), 0);
+            return sum + itPcs;
+        }, 0);
         // 3. Mould Breakage Calculations
         const breakageToday = Number(todayBreakageAgg._sum.piecesBroken || 0);
+        const monthlyBreakage = Number(monthBreakageAgg._sum.piecesBroken || 0);
         // 4. Low Stock Raw Materials
         const lowStockMaterials = rawMaterials.map((rm) => {
             const current = Number(rm.currentStock);
@@ -138,9 +168,12 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
         const responsePayload = {
             kpis: {
                 productionToday,
+                monthlyProduction,
                 targetBalance,
                 dispatchToday,
+                monthlyDispatch,
                 breakageToday,
+                monthlyBreakage,
             },
             chartData,
             lowStockMaterials: lowStockMaterials.filter((m) => m.isLow || m.status === 'WARNING'),

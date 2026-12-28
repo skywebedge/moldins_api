@@ -50,7 +50,7 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 }
                 : {}),
         };
-        const [records, total, existingMachines, dailyExpenses] = await Promise.all([
+        const [records, total, existingMachines, dailyExpenses, purchaseBills] = await Promise.all([
             prisma_1.default.factoryMaintenance.findMany({
                 where,
                 orderBy: { maintenanceDate: 'desc' },
@@ -78,6 +78,21 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 orderBy: { expenseDate: 'desc' },
                 take: 200,
             }),
+            prisma_1.default.purchaseBill.findMany({
+                where: {
+                    deletedAt: null,
+                    ...(startDate || endDate
+                        ? {
+                            billDate: {
+                                ...(startDate ? { gte: new Date(String(startDate)) } : {}),
+                                ...(endDate ? { lte: new Date(String(endDate)) } : {}),
+                            },
+                        }
+                        : {}),
+                },
+                orderBy: { billDate: 'desc' },
+                take: 200,
+            }),
         ]);
         const knownMachines = existingMachines
             .map((m) => (m.itemMachine || '').trim().toLowerCase())
@@ -89,6 +104,8 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             const headLower = (exp.expenseHead || '').toLowerCase();
             const remarksLower = (exp.remarks || '').toLowerCase();
             const combinedText = `${headLower} ${remarksLower}`;
+            if (combinedText.includes('diesel') || combinedText.includes('डीजल'))
+                continue;
             const isMaintKeyword = combinedText.includes('maintenance') ||
                 combinedText.includes('repair') ||
                 combinedText.includes('service') ||
@@ -120,12 +137,51 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 isExpenseAuto: true,
             });
         }
-        const combinedRecords = [...records, ...autoExpenseMaint].sort((a, b) => new Date(b.maintenanceDate).getTime() - new Date(a.maintenanceDate).getTime());
+        const maintKeywords = ['maintenance', 'repair', 'service', 'spare', 'belt', 'bearing', 'welding', 'motor', 'oil', 'मरम्मत'];
+        const autoPurchaseMaint = [];
+        for (const pb of purchaseBills) {
+            const itemsText = Array.isArray(pb.items)
+                ? pb.items.map((it) => `${it?.name || ''}`).join(', ')
+                : '';
+            const combined = `${pb.partyName || ''} ${pb.remarks || ''} ${itemsText}`.toLowerCase();
+            if (combined.includes('diesel') || combined.includes('डीजल'))
+                continue;
+            const isMaint = maintKeywords.some((kw) => combined.includes(kw)) ||
+                knownMachines.some((m) => combined.includes(m));
+            if (!isMaint)
+                continue;
+            if (search &&
+                !combined.includes(String(search).toLowerCase()) &&
+                !(pb.billNumber || '').toLowerCase().includes(String(search).toLowerCase())) {
+                continue;
+            }
+            const isUnpaid = String(pb.paymentMode || '').toUpperCase() === 'CREDIT';
+            autoPurchaseMaint.push({
+                id: `pb_${pb.id}`,
+                maintenanceDate: pb.billDate,
+                entryType: 'MAINTENANCE',
+                itemMachine: itemsText || pb.partyName,
+                technicianName: pb.partyName,
+                hoursRun: 0,
+                workDone: pb.remarks || `Purchase Bill #${pb.billNumber || '—'}`,
+                materialUsed: itemsText || null,
+                labourCost: 0,
+                materialCost: pb.totalAmount,
+                totalAmount: pb.totalAmount,
+                paymentMode: pb.paymentMode || 'CREDIT',
+                photoUrl: pb.photoUrl,
+                remarks: `Purchase Bill #${pb.billNumber || '—'} (${isUnpaid ? 'Unpaid / Credit' : pb.paymentMode})${pb.remarks ? ` — ${pb.remarks}` : ''}`,
+                isPurchaseAuto: true,
+            });
+        }
+        const isPureDiesel = (txt) => /diesel|डीजल/i.test(txt) && !/repair|maint|service|belt|bearing|मरम्मत/i.test(txt);
+        const cleanRecords = records.filter((r) => !isPureDiesel(`${r.itemMachine || ''} ${r.workDone || ''} ${r.remarks || ''}`));
+        const combinedRecords = [...cleanRecords, ...autoExpenseMaint, ...autoPurchaseMaint].sort((a, b) => new Date(b.maintenanceDate).getTime() - new Date(a.maintenanceDate).getTime());
         return res.json({
             success: true,
             data: combinedRecords,
-            total: total + autoExpenseMaint.length,
-            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total + autoExpenseMaint.length),
+            total: cleanRecords.length + autoExpenseMaint.length + autoPurchaseMaint.length,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, cleanRecords.length + autoExpenseMaint.length + autoPurchaseMaint.length),
         });
     }
     catch (error) {

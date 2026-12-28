@@ -15,6 +15,7 @@ const production_capacity_1 = require("./production-capacity");
 const deleteHelper_1 = require("../utils/deleteHelper");
 const auditHelper_1 = require("../utils/auditHelper");
 const openingStockHelper_1 = require("../utils/openingStockHelper");
+const nameCheck_1 = require("../utils/nameCheck");
 const router = express_1.default.Router();
 function toDecimalOrNull(val) {
     if (val === undefined || val === null || val === '')
@@ -156,6 +157,17 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requireRole)([client_1.UserRole.
         }
         const { name, code, type, designName, colour, size, length, width, height, thickness, grade, unit, sellingPrice, labourRate, minStock, openingStock, weightKg, isFactoryProduct, imageUrl, } = parsed.data;
         const computedSize = size?.trim() || (length && width ? `${length} x ${width}` : 'Standard');
+        const existingProducts = await prisma_1.default.product.findMany({
+            where: { deletedAt: null },
+            select: { id: true, name: true },
+        });
+        const dupProd = (0, nameCheck_1.findDuplicateName)(name, existingProducts);
+        if (dupProd) {
+            return res.status(409).json({
+                success: false,
+                message: `इस नाम से उत्पाद पहले से मौजूद है: "${dupProd.name}" (Duplicate product not allowed)`,
+            });
+        }
         let finalCode = (code || `PROD-${Date.now().toString().slice(-6)}`).trim();
         const existingProduct = await prisma_1.default.product.findFirst({
             where: { code: finalCode },

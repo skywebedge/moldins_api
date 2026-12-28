@@ -13,7 +13,20 @@ const daily_production_1 = require("./daily-production");
 const pagination_1 = require("../utils/pagination");
 const productGradeSync_1 = require("../utils/productGradeSync");
 const deleteHelper_1 = require("../utils/deleteHelper");
+const factory_dashboard_1 = require("./factory-dashboard");
+const production_capacity_1 = require("./production-capacity");
 const router = express_1.default.Router();
+router.use((req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+        res.on('finish', () => {
+            if (res.statusCode < 400) {
+                (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+                (0, production_capacity_1.invalidateCapacityKpisCache)();
+            }
+        });
+    }
+    next();
+});
 const challanVehicleSchema = zod_1.z.object({
     vehicleType: zod_1.z.string().default('Tractor'),
     vehicleNumber: zod_1.z.string().optional().default(''),
@@ -43,8 +56,11 @@ const deliveryChallanSchema = zod_1.z.object({
     siteSupervisorMobile: zod_1.z.string().optional().nullable(),
     truckRent: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     loadingCharges: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
+    loadingPerson: zod_1.z.string().optional().nullable(),
     transportCharges: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
+    transportPerson: zod_1.z.string().optional().nullable(),
     unloadingCharges: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
+    unloadingPerson: zod_1.z.string().optional().nullable(),
     gstRate: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     photoUrl: zod_1.z.string().optional().nullable(),
     isGpsMissing: zod_1.z.boolean().default(false),
@@ -357,8 +373,8 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageCha
                     address: data.address || party.address,
                     mobileNo: data.mobileNo || party.phone,
                     paymentMode: data.paymentMode,
-                    tractorOwnerName: data.tractorOwnerName,
-                    siteSupervisorName: data.siteSupervisorName,
+                    tractorOwnerName: data.tractorOwnerName || data.transportPerson || null,
+                    siteSupervisorName: data.siteSupervisorName || data.loadingPerson || data.unloadingPerson || null,
                     siteSupervisorMobile: data.siteSupervisorMobile,
                     truckRent,
                     loadingCharges,
@@ -402,6 +418,39 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageCha
                 });
                 // Re-sync finished product stock
                 await (0, daily_production_1.syncProductStock)(tx, item.productId);
+            }
+            // B2. Auto-link Loading / Unloading charges to Sub-Contractor Ledger (kept separate from Production)
+            const logLegs = [
+                { kind: 'Loading', amt: Number(data.loadingCharges || 0), person: (data.loadingPerson || '').trim() },
+                { kind: 'Unloading', amt: Number(data.unloadingCharges || 0), person: (data.unloadingPerson || '').trim() },
+            ];
+            for (const leg of logLegs) {
+                if (leg.amt <= 0 || !leg.person || leg.person.toLowerCase() === 'market labour')
+                    continue;
+                const contractor = await tx.party.findFirst({
+                    where: {
+                        deletedAt: null,
+                        type: 'SUB_CONTRACTOR',
+                        name: { equals: leg.person },
+                    },
+                });
+                if (contractor) {
+                    await tx.subContractorLedger.create({
+                        data: {
+                            subContractorId: contractor.id,
+                            date: challan.date,
+                            itemWork: `${leg.kind} - ${challan.challanNo}`,
+                            quantity: new client_1.Prisma.Decimal(1),
+                            rate: new client_1.Prisma.Decimal(leg.amt),
+                            workAmount: new client_1.Prisma.Decimal(leg.amt),
+                            paidAmount: new client_1.Prisma.Decimal(0),
+                            balanceAmount: new client_1.Prisma.Decimal(leg.amt),
+                            paymentMode: client_1.PaymentMode.CREDIT,
+                            remarks: `Auto-linked from Delivery Challan ${challan.challanNo}`,
+                            createdBy: req.user?.name || 'Dispatch Operator',
+                        },
+                    });
+                }
             }
             // C. Update Linked Order (if applicable)
             // Pending = Ordered - Delivered

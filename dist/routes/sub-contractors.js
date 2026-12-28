@@ -68,8 +68,8 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             }),
             prisma_1.default.subContractorLedger.count({ where }),
         ]);
-        // Also include Daily Production contractor labour entries & Daily Expense payments so Sub-Contractor Ledger stays linked
-        const [contractorParties, dailyProductions, dailyExpenses] = await Promise.all([
+        // Also include Daily Production contractor labour entries, Delivery Challan loading/unloading & Daily Expense payments
+        const [contractorParties, dailyProductions, dailyExpenses, deliveryChallans] = await Promise.all([
             prisma_1.default.party.findMany({
                 where: { deletedAt: null, type: client_1.PartyType.SUB_CONTRACTOR },
                 select: { id: true, name: true, nameHindi: true, phone: true },
@@ -106,6 +106,35 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                         : {}),
                 },
                 orderBy: { expenseDate: 'desc' },
+                take: 300,
+            }),
+            prisma_1.default.deliveryChallan.findMany({
+                where: {
+                    deletedAt: null,
+                    siteSupervisorName: { not: null },
+                    OR: [
+                        { loadingCharges: { gt: 0 } },
+                        { unloadingCharges: { gt: 0 } },
+                    ],
+                    ...(startDate || endDate
+                        ? {
+                            date: {
+                                ...(startDate ? { gte: new Date(String(startDate)) } : {}),
+                                ...(endDate ? { lte: new Date(String(endDate)) } : {}),
+                            },
+                        }
+                        : {}),
+                },
+                select: {
+                    id: true,
+                    challanNo: true,
+                    date: true,
+                    loadingCharges: true,
+                    unloadingCharges: true,
+                    siteSupervisorName: true,
+                    vehicles: { select: { vehicleNumber: true }, take: 1 },
+                },
+                orderBy: { date: 'desc' },
                 take: 300,
             }),
         ]);
@@ -153,15 +182,24 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 isProductionAuto: true,
             });
         }
+        const isLoadingUnloadingText = (txt) => /loading|unloading|transport|tractor|bhada|bharaai|bhari|khali|भराई|खाली|ट्रैक्टर|भाड़ा|गाड़ी/i.test(txt);
+        const normalizeNameToken = (raw) => (raw || '')
+            .toLowerCase()
+            .replace(/\b(labour|labor|thekedaar|thekedar|contractor|mistri|group|company)\b/g, '')
+            .replace(/oo/g, 'u')
+            .replace(/[^a-z0-9]/g, '');
         const autoExpenseEntries = [];
         for (const exp of dailyExpenses) {
             if ((exp.remarks || '').includes('[SubContractor:'))
                 continue;
             const headLower = (exp.expenseHead || '').toLowerCase();
             const remarksLower = (exp.remarks || '').toLowerCase();
+            const combinedExp = `${headLower} ${remarksLower}`;
             const matchedParty = contractorParties.find((c) => {
                 const cName = c.name.trim().toLowerCase();
-                return cName && (headLower.includes(cName) || remarksLower.includes(cName));
+                const cToken = normalizeNameToken(c.name);
+                return ((cName && (headLower.includes(cName) || remarksLower.includes(cName))) ||
+                    (cToken.length >= 3 && normalizeNameToken(combinedExp).includes(cToken)));
             });
             if (!matchedParty)
                 continue;
@@ -175,12 +213,14 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             const amt = Number(exp.amount || 0);
             if (amt <= 0)
                 continue;
+            const isLoadUnload = isLoadingUnloadingText(combinedExp);
             autoExpenseEntries.push({
                 id: `exp_${exp.id}`,
                 subContractorId: matchedParty.id,
                 subContractor: matchedParty,
                 date: exp.expenseDate,
                 itemWork: `${exp.expenseHead} (Daily Expense)`,
+                workCategory: isLoadUnload ? 'LOADING_UNLOADING' : 'PRODUCTION',
                 quantity: 1,
                 rate: 0,
                 workAmount: 0,
@@ -191,7 +231,70 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
                 isExpenseAuto: true,
             });
         }
-        const combinedEntries = [...entries, ...autoProductionEntries, ...autoExpenseEntries].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        const taggedManual = entries.map((e) => ({
+            ...e,
+            workCategory: isLoadingUnloadingText(`${e.itemWork || ''} ${e.remarks || ''}`)
+                ? 'LOADING_UNLOADING'
+                : 'PRODUCTION',
+        }));
+        const taggedProd = autoProductionEntries.map((e) => ({
+            ...e,
+            workCategory: 'PRODUCTION',
+        }));
+        const autoChallanEntries = [];
+        for (const dc of deliveryChallans) {
+            const person = (dc.siteSupervisorName || '').trim();
+            if (!person)
+                continue;
+            const personLower = person.toLowerCase();
+            const personToken = normalizeNameToken(person);
+            const matchedParty = contractorParties.find((c) => {
+                const cName = c.name.trim().toLowerCase();
+                const cToken = normalizeNameToken(c.name);
+                return ((cName && (personLower.includes(cName) || cName.includes(personLower))) ||
+                    (cToken.length >= 3 && personToken.includes(cToken)));
+            });
+            if (!matchedParty)
+                continue;
+            if (subContractorId && matchedParty.id !== String(subContractorId))
+                continue;
+            if (search &&
+                !matchedParty.name.toLowerCase().includes(String(search).toLowerCase()) &&
+                !(dc.challanNo || '').toLowerCase().includes(String(search).toLowerCase())) {
+                continue;
+            }
+            const vehicleNo = dc.vehicles?.[0]?.vehicleNumber || '';
+            const legs = [
+                { kind: 'Loading', amt: Number(dc.loadingCharges || 0) },
+                { kind: 'Unloading', amt: Number(dc.unloadingCharges || 0) },
+            ];
+            for (const leg of legs) {
+                if (leg.amt <= 0)
+                    continue;
+                const alreadyLogged = entries.some((e) => e.subContractorId === matchedParty.id &&
+                    (e.itemWork || '').includes(dc.challanNo) &&
+                    (e.itemWork || '').toLowerCase().includes(leg.kind.toLowerCase()));
+                if (alreadyLogged)
+                    continue;
+                autoChallanEntries.push({
+                    id: `dc_${dc.id}_${leg.kind.toLowerCase()}`,
+                    subContractorId: matchedParty.id,
+                    subContractor: matchedParty,
+                    date: dc.date,
+                    itemWork: `${leg.kind} - ${dc.challanNo}${vehicleNo ? ` (${vehicleNo})` : ''}`,
+                    workCategory: 'LOADING_UNLOADING',
+                    quantity: 1,
+                    rate: leg.amt,
+                    workAmount: leg.amt,
+                    paidAmount: 0,
+                    balanceAmount: leg.amt,
+                    paymentMode: 'CREDIT',
+                    remarks: `Auto-linked from Delivery Challan ${dc.challanNo}`,
+                    isChallanAuto: true,
+                });
+            }
+        }
+        const combinedEntries = [...taggedManual, ...taggedProd, ...autoExpenseEntries, ...autoChallanEntries].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
         // Calculate summary totals per sub-contractor (normalized so spelling/casing variants merge)
         const normalizeContractorKey = (raw) => (raw || 'unknown')
             .toLowerCase()
@@ -241,8 +344,8 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             success: true,
             data: combinedEntries,
             summary: Object.values(summaryByContractor),
-            total: total + autoProductionEntries.length + autoExpenseEntries.length,
-            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total + autoProductionEntries.length + autoExpenseEntries.length),
+            total: total + autoProductionEntries.length + autoExpenseEntries.length + autoChallanEntries.length,
+            pagination: (0, pagination_1.buildPaginationMeta)(page, limit, total + autoProductionEntries.length + autoExpenseEntries.length + autoChallanEntries.length),
         });
     }
     catch (error) {

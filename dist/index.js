@@ -42,6 +42,7 @@ const express_1 = __importDefault(require("express"));
 const cors_1 = __importDefault(require("cors"));
 const helmet_1 = __importDefault(require("helmet"));
 const cookie_parser_1 = __importDefault(require("cookie-parser"));
+const path_1 = __importDefault(require("path"));
 const prisma_1 = __importDefault(require("./prisma"));
 const db_1 = __importDefault(require("./db"));
 const ensureSchema_1 = require("./utils/ensureSchema");
@@ -194,9 +195,16 @@ app.use((_req, res, next) => {
     };
     next();
 });
-// Serve static uploads (both /uploads and /api/uploads so reverse proxies routing /api/* always serve images)
+// Serve static uploads from persistent dir, legacy dir, and MySQL fallback so images NEVER disappear on redeploy
+const rootUploadsDir = path_1.default.resolve(upload_1.legacyUploadsDir, '../../uploads');
 app.use('/uploads', express_1.default.static(upload_1.uploadsDir));
 app.use('/api/uploads', express_1.default.static(upload_1.uploadsDir));
+app.use('/uploads', express_1.default.static(upload_1.legacyUploadsDir));
+app.use('/api/uploads', express_1.default.static(upload_1.legacyUploadsDir));
+app.use('/uploads', express_1.default.static(rootUploadsDir));
+app.use('/api/uploads', express_1.default.static(rootUploadsDir));
+app.get('/uploads/:filename', upload_1.serveUploadedFileFallback);
+app.get('/api/uploads/:filename', upload_1.serveUploadedFileFallback);
 // Health check endpoint verifying MySQL2 pool and Prisma connectivity
 app.get('/api/health', async (_req, res) => {
     const startTime = Date.now();

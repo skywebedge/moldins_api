@@ -74,7 +74,7 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
         const prodDateFilter = dateFilterDate.date ? { productionDate: dateFilterDate.date } : {};
         const expDateFilter = dateFilterDate.date ? { expenseDate: dateFilterDate.date } : {};
         const cgDateFilter = dateFilterDate.date ? { givenDate: dateFilterDate.date } : {};
-        const [subContractorLedgers, dailyProductions, dailyExpenses, cashGivens, paymentTransactions] = await Promise.all([
+        const [subContractorLedgers, dailyProductions, dailyExpenses, cashGivens, paymentTransactions, purchaseBills] = await Promise.all([
             prisma_1.default.subContractorLedger.findMany({
                 where: { deletedAt: null, ...dateFilterDate },
             }),
@@ -93,6 +93,12 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             prisma_1.default.paymentTransaction.findMany({
                 where: { deletedAt: null, ...dateFilterDate },
             }),
+            prisma_1.default.purchaseBill.findMany({
+                where: {
+                    deletedAt: null,
+                    ...(dateFilterDate.date ? { billDate: dateFilterDate.date } : {}),
+                },
+            }),
         ]);
         const normalizeContractorKey = (raw) => (raw || 'unknown')
             .toLowerCase()
@@ -100,9 +106,12 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             .replace(/oo/g, 'u')
             .replace(/[^a-z0-9]/g, '') || raw.trim().toLowerCase();
         const partySummaryList = parties.map((p) => {
-            // Inward entries for this party (as supplier)
-            const inwardItems = materialEntries.filter((m) => m.supplierId === p.id);
-            let inwardTotal = inwardItems.reduce((sum, m) => sum + Number(m.amount || 0), 0);
+            // Inward entries for this party (as supplier) — exclude auto-linked [PB:] entries to avoid double-counting PurchaseBills
+            const inwardItems = materialEntries.filter((m) => m.supplierId === p.id && !(m.challanNo || '').includes('[PB:'));
+            const partyPurchaseBills = purchaseBills.filter((b) => b.partyId === p.id ||
+                (b.partyName || '').trim().toLowerCase() === p.name.trim().toLowerCase());
+            let inwardTotal = inwardItems.reduce((sum, m) => sum + Number(m.amount || 0), 0) +
+                partyPurchaseBills.reduce((sum, b) => sum + Number(b.totalAmount || 0), 0);
             // Outward challans for this party (as client)
             const outwardItems = deliveryChallans.filter((c) => c.partyId === p.id);
             const outwardTotal = outwardItems.reduce((sum, c) => sum + Number(c.totalAmount || 0), 0);

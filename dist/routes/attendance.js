@@ -9,6 +9,7 @@ const client_1 = require("@prisma/client");
 const paymentMode_1 = require("../utils/paymentMode");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const nameCheck_1 = require("../utils/nameCheck");
 const pagination_1 = require("../utils/pagination");
 const deleteHelper_1 = require("../utils/deleteHelper");
 const router = express_1.default.Router();
@@ -116,6 +117,17 @@ router.post('/staff', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcce
             return res.status(400).json({ success: false, error: parsed.error.issues[0]?.message });
         }
         const data = parsed.data;
+        const existingStaff = await prisma_1.default.staff.findMany({
+            where: { deletedAt: null },
+            select: { id: true, name: true },
+        });
+        const dupStaff = (0, nameCheck_1.findDuplicateName)(data.name, existingStaff);
+        if (dupStaff) {
+            return res.status(409).json({
+                success: false,
+                error: `इस नाम से कर्मचारी पहले से मौजूद है: "${dupStaff.name}" (Duplicate staff not allowed)`,
+            });
+        }
         const staff = await prisma_1.default.staff.create({
             data: {
                 name: data.name,
@@ -363,6 +375,12 @@ router.post('/bulk', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
                 if (!staff)
                     continue;
                 const rate = entry.dailyRate !== undefined ? Number(entry.dailyRate) : Number(staff.dailyRate);
+                if (rate > 0 && Number(staff.dailyRate || 0) === 0) {
+                    await tx.staff.update({
+                        where: { id: staff.id },
+                        data: { dailyRate: new client_1.Prisma.Decimal(rate) },
+                    });
+                }
                 const payableAmount = calculatePayable(entry.status, rate);
                 const paidAmount = new client_1.Prisma.Decimal(entry.paidAmount || 0);
                 const record = await tx.attendance.create({

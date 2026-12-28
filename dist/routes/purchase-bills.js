@@ -9,7 +9,31 @@ const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
+const material_entries_1 = require("./material-entries");
+const factory_dashboard_1 = require("./factory-dashboard");
+const production_capacity_1 = require("./production-capacity");
 const router = express_1.default.Router();
+router.use((req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+        res.on('finish', () => {
+            if (res.statusCode < 400) {
+                (0, factory_dashboard_1.invalidateFactoryDashboardCache)();
+                (0, production_capacity_1.invalidateCapacityKpisCache)();
+            }
+        });
+    }
+    next();
+});
+function toExpensePaymentMode(mode) {
+    const m = String(mode || 'BANK').toUpperCase();
+    if (m === 'CASH')
+        return client_1.PaymentMode.CASH;
+    if (m === 'CREDIT')
+        return client_1.PaymentMode.CREDIT;
+    if (m === 'ONLINE' || m === 'UPI')
+        return client_1.PaymentMode.ONLINE;
+    return client_1.PaymentMode.BANK;
+}
 const purchaseBillSchema = zod_1.z.object({
     partyId: zod_1.z.string().optional().nullable(),
     partyName: zod_1.z.string().min(1, 'Party or vendor name is required'),
@@ -96,19 +120,108 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
             });
         }
         const { partyId, partyName, billNumber, billDate, totalAmount, items, paymentMode, photoUrl, remarks, } = parsed.data;
-        const bill = await prisma_1.default.purchaseBill.create({
-            data: {
-                partyId: partyId || null,
-                partyName,
-                billNumber: billNumber || null,
-                billDate: new Date(billDate),
-                totalAmount: Number(totalAmount) || 0,
-                items: items ? items : undefined,
-                paymentMode: paymentMode || 'BANK',
-                photoUrl: photoUrl || null,
-                remarks: remarks || null,
-                createdBy: req.user?.id || null,
-            },
+        // Resolve partyId if not provided
+        let resolvedPartyId = partyId || null;
+        if (!resolvedPartyId && partyName) {
+            const allParties = await prisma_1.default.party.findMany({
+                where: { deletedAt: null },
+                select: { id: true, name: true },
+            });
+            const matchedParty = allParties.find((p) => p.name.trim().toLowerCase() === partyName.trim().toLowerCase());
+            if (matchedParty)
+                resolvedPartyId = matchedParty.id;
+        }
+        const bill = await prisma_1.default.$transaction(async (tx) => {
+            const createdBill = await tx.purchaseBill.create({
+                data: {
+                    partyId: resolvedPartyId,
+                    partyName,
+                    billNumber: billNumber || null,
+                    billDate: new Date(billDate),
+                    totalAmount: Number(totalAmount) || 0,
+                    items: items ? items : undefined,
+                    paymentMode: paymentMode || 'BANK',
+                    photoUrl: photoUrl || null,
+                    remarks: remarks || null,
+                    createdBy: req.user?.id || null,
+                },
+            });
+            // 1. Link matching Raw Material line items to MaterialEntry + StockMovement + RawMaterial Master
+            if (Array.isArray(items) && items.length > 0) {
+                const allRawMaterials = await tx.rawMaterial.findMany({
+                    where: { deletedAt: null },
+                });
+                const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+                for (const it of items) {
+                    const itemName = String(it?.name || '').trim();
+                    const itemRmId = it?.rawMaterialId ? String(it.rawMaterialId) : null;
+                    const qty = Number(it?.qty || 0);
+                    const rate = Number(it?.rate || 0);
+                    if ((!itemName && !itemRmId) || qty <= 0)
+                        continue;
+                    const matchedRm = (itemRmId ? allRawMaterials.find((rm) => rm.id === itemRmId) : null) ||
+                        allRawMaterials.find((rm) => rm.name.trim().toLowerCase() === itemName.toLowerCase()) ||
+                        allRawMaterials.find((rm) => norm(itemName) && norm(rm.name) === norm(itemName));
+                    if (!matchedRm)
+                        continue;
+                    const qtyDec = new client_1.Prisma.Decimal(qty);
+                    const rateDec = new client_1.Prisma.Decimal(rate);
+                    const amtDec = qtyDec.mul(rateDec);
+                    const entry = await tx.materialEntry.create({
+                        data: {
+                            entryType: client_1.MaterialEntryType.INWARD,
+                            entryDate: new Date(billDate),
+                            challanNo: billNumber ? `${billNumber} [PB:${createdBill.id}]` : `[PB:${createdBill.id}]`,
+                            supplierId: resolvedPartyId,
+                            rawMaterialId: matchedRm.id,
+                            quantity: qtyDec,
+                            rate: rateDec,
+                            amount: amtDec,
+                            photoUrl: photoUrl || null,
+                            createdBy: req.user?.id || null,
+                        },
+                    });
+                    await tx.stockMovement.create({
+                        data: {
+                            itemType: client_1.StockItemType.RAW_MATERIAL,
+                            itemId: matchedRm.id,
+                            movementType: client_1.StockMovementType.INWARD,
+                            quantity: qtyDec,
+                            unit: matchedRm.unit,
+                            rate: rateDec,
+                            referenceType: 'MATERIAL_ENTRY',
+                            referenceId: entry.id,
+                            notes: `[PurchaseBill:${createdBill.id}] Bill #${billNumber || '—'} (${partyName})`,
+                            createdBy: req.user?.id || null,
+                        },
+                    });
+                    await (0, material_entries_1.syncRawMaterialStock)(tx, matchedRm.id);
+                    if (rate > 0) {
+                        await tx.rawMaterial.update({
+                            where: { id: matchedRm.id },
+                            data: { avgPurchaseRate: rateDec },
+                        });
+                    }
+                }
+            }
+            // 2. If paid immediately (not CREDIT), record in Daily Expense Sheet under Purchase head
+            const modeUpper = String(paymentMode || 'BANK').toUpperCase();
+            const billAmt = Number(totalAmount) || 0;
+            if (modeUpper !== 'CREDIT' && billAmt > 0) {
+                await tx.dailyExpense.create({
+                    data: {
+                        expenseDate: new Date(billDate),
+                        expenseHead: `Purchase — ${partyName}`,
+                        amount: new client_1.Prisma.Decimal(billAmt),
+                        paidBy: req.user?.name || 'Factory',
+                        paymentMode: toExpensePaymentMode(modeUpper),
+                        receiptPhotoUrl: photoUrl || null,
+                        remarks: `[PurchaseBill:${createdBill.id}] Bill #${billNumber || '—'}${remarks ? ` | ${remarks}` : ''}`,
+                        createdBy: req.user?.name || null,
+                    },
+                });
+            }
+            return createdBill;
         });
         return res.status(201).json({
             success: true,
@@ -173,8 +286,34 @@ router.delete('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcce
         if (!existing || existing.deletedAt) {
             return res.status(404).json({ success: false, message: 'Purchase bill not found' });
         }
-        await prisma_1.default.purchaseBill.delete({
-            where: { id: req.params.id },
+        await prisma_1.default.$transaction(async (tx) => {
+            const pbTag = `[PB:${existing.id}]`;
+            const linkedEntries = await tx.materialEntry.findMany({
+                where: { deletedAt: null, challanNo: { contains: pbTag } },
+                select: { id: true, rawMaterialId: true },
+            });
+            if (linkedEntries.length > 0) {
+                const entryIds = linkedEntries.map((e) => e.id);
+                await tx.stockMovement.updateMany({
+                    where: { referenceType: 'MATERIAL_ENTRY', referenceId: { in: entryIds } },
+                    data: { deletedAt: new Date() },
+                });
+                await tx.materialEntry.updateMany({
+                    where: { id: { in: entryIds } },
+                    data: { deletedAt: new Date() },
+                });
+                const rmIds = Array.from(new Set(linkedEntries.map((e) => e.rawMaterialId)));
+                for (const rmId of rmIds) {
+                    await (0, material_entries_1.syncRawMaterialStock)(tx, rmId);
+                }
+            }
+            await tx.dailyExpense.updateMany({
+                where: { deletedAt: null, remarks: { contains: `[PurchaseBill:${existing.id}]` } },
+                data: { deletedAt: new Date() },
+            });
+            await tx.purchaseBill.delete({
+                where: { id: req.params.id },
+            });
         });
         return res.json({ success: true, message: 'Purchase bill deleted successfully' });
     }
