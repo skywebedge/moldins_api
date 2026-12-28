@@ -115,6 +115,10 @@ router.get('/register', requireAuth, requirePermission('canAccessFactory'), asyn
 
       const isOpeningEntry = mov.referenceType === 'OPENING_STOCK';
       const refKey = mov.referenceType && mov.referenceId ? `${mov.referenceType}:${mov.referenceId}` : '';
+      const trackedRefTypes = new Set(['PRODUCTION', 'DAILY_PRODUCTION', 'DELIVERY_CHALLAN', 'MATERIAL_ENTRY', 'MOULD_BREAKAGE']);
+      if (mov.referenceType && trackedRefTypes.has(mov.referenceType) && mov.referenceId && !refDateMap.has(refKey)) {
+        continue;
+      }
       const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(mov.createdAt);
 
       acc.totalAllMovements += qty;
