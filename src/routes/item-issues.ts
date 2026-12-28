@@ -96,7 +96,7 @@ router.post(
       const issueDateObj = data.issueDate ? new Date(data.issueDate) : new Date();
 
       const record = await prisma.$transaction(async (tx) => {
-        if (data.consumableId && data.isConsumable) {
+        if (data.consumableId) {
           const cons = await tx.storeConsumable.findUnique({
             where: { id: data.consumableId },
           });
@@ -238,13 +238,28 @@ router.put(
         return res.status(404).json({ success: false, error: 'इश्यू रिकॉर्ड नहीं मिला' });
       }
 
-      const updated = await prisma.itemIssue.update({
-        where: { id },
-        data: {
-          status: IssueStatus.RETURNED,
-          returnDate: new Date(),
-          remarks: remarks || existing.remarks,
-        },
+      const updated = await prisma.$transaction(async (tx) => {
+        const resIssue = await tx.itemIssue.update({
+          where: { id },
+          data: {
+            status: IssueStatus.RETURNED,
+            returnDate: new Date(),
+            remarks: remarks || existing.remarks,
+          },
+        });
+
+        if (existing.consumableId && !existing.isConsumable && existing.status === IssueStatus.ISSUED) {
+          const cons = await tx.storeConsumable.findUnique({ where: { id: existing.consumableId } });
+          if (cons && !cons.deletedAt) {
+            await tx.storeConsumable.update({
+              where: { id: cons.id },
+              data: {
+                currentStock: new Prisma.Decimal(Number(cons.currentStock || 0) + 1),
+              },
+            });
+          }
+        }
+        return resIssue;
       });
 
       return res.json({
