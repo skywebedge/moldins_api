@@ -63,8 +63,11 @@ const deliveryChallanSchema = z.object({
   siteSupervisorMobile: z.string().optional().nullable(),
   truckRent: z.union([z.number(), z.string()]).default(0),
   loadingCharges: z.union([z.number(), z.string()]).default(0),
+  loadingPerson: z.string().optional().nullable(),
   transportCharges: z.union([z.number(), z.string()]).default(0),
+  transportPerson: z.string().optional().nullable(),
   unloadingCharges: z.union([z.number(), z.string()]).default(0),
+  unloadingPerson: z.string().optional().nullable(),
   gstRate: z.union([z.number(), z.string()]).default(0),
   photoUrl: z.string().optional().nullable(),
   isGpsMissing: z.boolean().default(false),
@@ -426,8 +429,8 @@ router.post(
             address: data.address || party.address,
             mobileNo: data.mobileNo || party.phone,
             paymentMode: data.paymentMode,
-            tractorOwnerName: data.tractorOwnerName,
-            siteSupervisorName: data.siteSupervisorName,
+            tractorOwnerName: data.tractorOwnerName || data.transportPerson || null,
+            siteSupervisorName: data.siteSupervisorName || data.loadingPerson || data.unloadingPerson || null,
             siteSupervisorMobile: data.siteSupervisorMobile,
             truckRent,
             loadingCharges,
@@ -473,6 +476,39 @@ router.post(
 
           // Re-sync finished product stock
           await syncProductStock(tx, item.productId);
+        }
+
+        // B2. Auto-link Loading / Unloading charges to Sub-Contractor Ledger (kept separate from Production)
+        const logLegs = [
+          { kind: 'Loading', amt: Number(data.loadingCharges || 0), person: (data.loadingPerson || '').trim() },
+          { kind: 'Unloading', amt: Number(data.unloadingCharges || 0), person: (data.unloadingPerson || '').trim() },
+        ];
+        for (const leg of logLegs) {
+          if (leg.amt <= 0 || !leg.person || leg.person.toLowerCase() === 'market labour') continue;
+          const contractor = await tx.party.findFirst({
+            where: {
+              deletedAt: null,
+              type: 'SUB_CONTRACTOR',
+              name: { equals: leg.person },
+            },
+          });
+          if (contractor) {
+            await tx.subContractorLedger.create({
+              data: {
+                subContractorId: contractor.id,
+                date: challan.date,
+                itemWork: `${leg.kind} - ${challan.challanNo}`,
+                quantity: new Prisma.Decimal(1),
+                rate: new Prisma.Decimal(leg.amt),
+                workAmount: new Prisma.Decimal(leg.amt),
+                paidAmount: new Prisma.Decimal(0),
+                balanceAmount: new Prisma.Decimal(leg.amt),
+                paymentMode: PaymentMode.CREDIT,
+                remarks: `Auto-linked from Delivery Challan ${challan.challanNo}`,
+                createdBy: (req as any).user?.name || 'Dispatch Operator',
+              },
+            });
+          }
         }
 
         // C. Update Linked Order (if applicable)

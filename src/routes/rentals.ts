@@ -86,22 +86,27 @@ router.get(
         return text.includes('diesel') || text.includes('डीजल');
       });
 
+      const normToken = (s: string) => (s || '').toLowerCase().replace(/[\s\-_]+/g, '');
+      const matchesMachine = (itemRaw: string, targetRaw: string) => {
+        const item = itemRaw.trim().toLowerCase();
+        const target = targetRaw.trim().toLowerCase();
+        if (!item || item.length < 2 || !target) return false;
+        if (target.includes(item) || item.includes(target)) return true;
+        const itemNorm = normToken(item);
+        const targetNorm = normToken(target);
+        if (itemNorm.length >= 3 && (targetNorm.includes(itemNorm) || itemNorm.includes(targetNorm))) return true;
+        // Match significant tokens like vehicle numbers (e.g. "1166", "RJ20RB1166")
+        const tokens = item.split(/[\s\-_/(),]+/).filter((t) => t.length >= 4 && /\d/.test(t));
+        return tokens.some((t) => targetNorm.includes(normToken(t)));
+      };
+
       const enrichedRentals = rentals.map((r) => {
-        const itemKey = (r.itemRented || '').trim().toLowerCase();
         const dieselAmount = dieselExpenses
-          .filter((e) => {
-            if (!itemKey || itemKey.length < 2) return false;
-            const text = `${e.expenseHead || ''} ${e.remarks || ''}`.toLowerCase();
-            return text.includes(itemKey) || itemKey.includes((e.expenseHead || '').trim().toLowerCase());
-          })
+          .filter((e) => matchesMachine(r.itemRented || '', `${e.expenseHead || ''} ${e.remarks || ''}`))
           .reduce((s, e) => s + Number(e.amount || 0), 0);
 
         const maintenanceAmount = maintenances
-          .filter((m) => {
-            if (!itemKey || itemKey.length < 2) return false;
-            const mach = (m.itemMachine || '').trim().toLowerCase();
-            return mach && (mach.includes(itemKey) || itemKey.includes(mach));
-          })
+          .filter((m) => matchesMachine(r.itemRented || '', m.itemMachine || ''))
           .reduce((s, m) => s + Number(m.totalAmount || 0), 0);
 
         return {

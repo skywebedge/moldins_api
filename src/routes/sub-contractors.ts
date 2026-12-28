@@ -73,8 +73,8 @@ router.get(
         prisma.subContractorLedger.count({ where }),
       ]);
 
-      // Also include Daily Production contractor labour entries & Daily Expense payments so Sub-Contractor Ledger stays linked
-      const [contractorParties, dailyProductions, dailyExpenses] = await Promise.all([
+      // Also include Daily Production contractor labour entries, Delivery Challan loading/unloading & Daily Expense payments
+      const [contractorParties, dailyProductions, dailyExpenses, deliveryChallans] = await Promise.all([
         prisma.party.findMany({
           where: { deletedAt: null, type: PartyType.SUB_CONTRACTOR },
           select: { id: true, name: true, nameHindi: true, phone: true },
@@ -111,6 +111,35 @@ router.get(
               : {}),
           },
           orderBy: { expenseDate: 'desc' },
+          take: 300,
+        }),
+        prisma.deliveryChallan.findMany({
+          where: {
+            deletedAt: null,
+            siteSupervisorName: { not: null },
+            OR: [
+              { loadingCharges: { gt: 0 } },
+              { unloadingCharges: { gt: 0 } },
+            ],
+            ...(startDate || endDate
+              ? {
+                  date: {
+                    ...(startDate ? { gte: new Date(String(startDate)) } : {}),
+                    ...(endDate ? { lte: new Date(String(endDate)) } : {}),
+                  },
+                }
+              : {}),
+          },
+          select: {
+            id: true,
+            challanNo: true,
+            date: true,
+            loadingCharges: true,
+            unloadingCharges: true,
+            siteSupervisorName: true,
+            vehicles: { select: { vehicleNumber: true }, take: 1 },
+          },
+          orderBy: { date: 'desc' },
           take: 300,
         }),
       ]);
@@ -234,7 +263,65 @@ router.get(
         workCategory: 'PRODUCTION',
       }));
 
-      const combinedEntries = [...taggedManual, ...taggedProd, ...autoExpenseEntries].sort(
+      const autoChallanEntries: any[] = [];
+      for (const dc of deliveryChallans) {
+        const person = (dc.siteSupervisorName || '').trim();
+        if (!person) continue;
+        const personLower = person.toLowerCase();
+        const personToken = normalizeNameToken(person);
+        const matchedParty = contractorParties.find((c) => {
+          const cName = c.name.trim().toLowerCase();
+          const cToken = normalizeNameToken(c.name);
+          return (
+            (cName && (personLower.includes(cName) || cName.includes(personLower))) ||
+            (cToken.length >= 3 && personToken.includes(cToken))
+          );
+        });
+        if (!matchedParty) continue;
+        if (subContractorId && matchedParty.id !== String(subContractorId)) continue;
+        if (
+          search &&
+          !matchedParty.name.toLowerCase().includes(String(search).toLowerCase()) &&
+          !(dc.challanNo || '').toLowerCase().includes(String(search).toLowerCase())
+        ) {
+          continue;
+        }
+
+        const vehicleNo = dc.vehicles?.[0]?.vehicleNumber || '';
+        const legs = [
+          { kind: 'Loading', amt: Number(dc.loadingCharges || 0) },
+          { kind: 'Unloading', amt: Number(dc.unloadingCharges || 0) },
+        ];
+        for (const leg of legs) {
+          if (leg.amt <= 0) continue;
+          const alreadyLogged = entries.some(
+            (e) =>
+              e.subContractorId === matchedParty.id &&
+              (e.itemWork || '').includes(dc.challanNo) &&
+              (e.itemWork || '').toLowerCase().includes(leg.kind.toLowerCase())
+          );
+          if (alreadyLogged) continue;
+
+          autoChallanEntries.push({
+            id: `dc_${dc.id}_${leg.kind.toLowerCase()}`,
+            subContractorId: matchedParty.id,
+            subContractor: matchedParty,
+            date: dc.date,
+            itemWork: `${leg.kind} - ${dc.challanNo}${vehicleNo ? ` (${vehicleNo})` : ''}`,
+            workCategory: 'LOADING_UNLOADING',
+            quantity: 1,
+            rate: leg.amt,
+            workAmount: leg.amt,
+            paidAmount: 0,
+            balanceAmount: leg.amt,
+            paymentMode: 'CREDIT',
+            remarks: `Auto-linked from Delivery Challan ${dc.challanNo}`,
+            isChallanAuto: true,
+          });
+        }
+      }
+
+      const combinedEntries = [...taggedManual, ...taggedProd, ...autoExpenseEntries, ...autoChallanEntries].sort(
         (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
       );
 
@@ -291,8 +378,8 @@ router.get(
         success: true,
         data: combinedEntries,
         summary: Object.values(summaryByContractor),
-        total: total + autoProductionEntries.length + autoExpenseEntries.length,
-        pagination: buildPaginationMeta(page, limit, total + autoProductionEntries.length + autoExpenseEntries.length),
+        total: total + autoProductionEntries.length + autoExpenseEntries.length + autoChallanEntries.length,
+        pagination: buildPaginationMeta(page, limit, total + autoProductionEntries.length + autoExpenseEntries.length + autoChallanEntries.length),
       });
     } catch (error: any) {
       return res.status(500).json({ success: false, error: error.message });
