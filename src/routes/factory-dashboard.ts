@@ -47,7 +47,9 @@ router.get(
         todayProdAgg,
         monthProdAgg,
         todayChallans,
+        monthChallans,
         todayBreakageAgg,
+        monthBreakageAgg,
         rawMaterials,
         weekProductions,
         weekChallans,
@@ -73,10 +75,24 @@ router.get(
           },
           select: { id: true, items: { select: { pieces: true } } },
         }),
+        prisma.deliveryChallan.findMany({
+          where: {
+            deletedAt: null,
+            date: { gte: monthStart, lte: todayEnd },
+          },
+          select: { id: true, items: { select: { pieces: true } } },
+        }),
         prisma.mouldBreakage.aggregate({
           where: {
             deletedAt: null,
             breakageDate: { gte: todayStart, lte: todayEnd },
+          },
+          _sum: { piecesBroken: true },
+        }),
+        prisma.mouldBreakage.aggregate({
+          where: {
+            deletedAt: null,
+            breakageDate: { gte: monthStart, lte: todayEnd },
           },
           _sum: { piecesBroken: true },
         }),
@@ -119,9 +135,14 @@ router.get(
         const itPcs = ch.items.reduce((s, it) => s + Number(it.pieces || 0), 0);
         return sum + itPcs;
       }, 0);
+      const monthlyDispatch = monthChallans.reduce((sum, ch) => {
+        const itPcs = ch.items.reduce((s, it) => s + Number(it.pieces || 0), 0);
+        return sum + itPcs;
+      }, 0);
 
       // 3. Mould Breakage Calculations
       const breakageToday = Number(todayBreakageAgg._sum.piecesBroken || 0);
+      const monthlyBreakage = Number(monthBreakageAgg._sum.piecesBroken || 0);
 
       // 4. Low Stock Raw Materials
       const lowStockMaterials = rawMaterials.map((rm) => {
@@ -177,7 +198,9 @@ router.get(
           monthlyProduction,
           targetBalance,
           dispatchToday,
+          monthlyDispatch,
           breakageToday,
+          monthlyBreakage,
         },
         chartData,
         lowStockMaterials: lowStockMaterials.filter((m) => m.isLow || m.status === 'WARNING'),
