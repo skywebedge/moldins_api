@@ -27,7 +27,7 @@ router.get(
             sellingPrice: true,
           },
           orderBy: { name: 'asc' },
-          take: 100,
+          take: 1000,
         }),
         prisma.rawMaterial.findMany({
           where: { deletedAt: null },
@@ -42,13 +42,13 @@ router.get(
             avgPurchaseRate: true,
           },
           orderBy: { name: 'asc' },
-          take: 100,
+          take: 1000,
         }),
         prisma.party.findMany({
           where: { deletedAt: null },
           select: { id: true, name: true, type: true, phone: true },
           orderBy: { name: 'asc' },
-          take: 100,
+          take: 1000,
         }),
       ]);
 
@@ -61,17 +61,17 @@ router.get(
             },
           },
           orderBy: { productionDate: 'desc' },
-          take: 100,
+          take: 5000,
         }),
         prisma.mouldBreakage.findMany({
           where: { deletedAt: null },
           orderBy: { breakageDate: 'desc' },
-          take: 100,
+          take: 5000,
         }),
         prisma.electricityReading.findMany({
           where: { deletedAt: null },
           orderBy: { readingDate: 'desc' },
-          take: 100,
+          take: 5000,
         }),
       ]);
 
@@ -84,7 +84,7 @@ router.get(
             },
           },
           orderBy: { date: 'desc' },
-          take: 100,
+          take: 5000,
         }),
         prisma.deliveryChallan.findMany({
           where: { deletedAt: null },
@@ -102,7 +102,7 @@ router.get(
             vehicles: true,
           },
           orderBy: { date: 'desc' },
-          take: 100,
+          take: 5000,
         }),
       ]);
 

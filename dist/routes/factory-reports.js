@@ -26,7 +26,7 @@ router.get('/all', auth_1.requireAuth, (0, auth_1.requirePermission)('canViewRep
                     sellingPrice: true,
                 },
                 orderBy: { name: 'asc' },
-                take: 100,
+                take: 1000,
             }),
             prisma_1.default.rawMaterial.findMany({
                 where: { deletedAt: null },
@@ -41,13 +41,13 @@ router.get('/all', auth_1.requireAuth, (0, auth_1.requirePermission)('canViewRep
                     avgPurchaseRate: true,
                 },
                 orderBy: { name: 'asc' },
-                take: 100,
+                take: 1000,
             }),
             prisma_1.default.party.findMany({
                 where: { deletedAt: null },
                 select: { id: true, name: true, type: true, phone: true },
                 orderBy: { name: 'asc' },
-                take: 100,
+                take: 1000,
             }),
         ]);
         const [productions, breakages, electricity] = await Promise.all([
@@ -59,17 +59,17 @@ router.get('/all', auth_1.requireAuth, (0, auth_1.requirePermission)('canViewRep
                     },
                 },
                 orderBy: { productionDate: 'desc' },
-                take: 100,
+                take: 5000,
             }),
             prisma_1.default.mouldBreakage.findMany({
                 where: { deletedAt: null },
                 orderBy: { breakageDate: 'desc' },
-                take: 100,
+                take: 5000,
             }),
             prisma_1.default.electricityReading.findMany({
                 where: { deletedAt: null },
                 orderBy: { readingDate: 'desc' },
-                take: 100,
+                take: 5000,
             }),
         ]);
         const [subContracts, challans] = await Promise.all([
@@ -81,7 +81,7 @@ router.get('/all', auth_1.requireAuth, (0, auth_1.requirePermission)('canViewRep
                     },
                 },
                 orderBy: { date: 'desc' },
-                take: 100,
+                take: 5000,
             }),
             prisma_1.default.deliveryChallan.findMany({
                 where: { deletedAt: null },
@@ -99,7 +99,7 @@ router.get('/all', auth_1.requireAuth, (0, auth_1.requirePermission)('canViewRep
                     vehicles: true,
                 },
                 orderBy: { date: 'desc' },
-                take: 100,
+                take: 5000,
             }),
         ]);
         const allProductIds = [
