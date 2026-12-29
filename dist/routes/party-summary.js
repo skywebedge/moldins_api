@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
+const nameCheck_1 = require("../utils/nameCheck");
 const router = express_1.default.Router();
 // GET /api/party-summary - Per party Inward, Outward, P&L, GST, Cash vs Credit
 router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
@@ -109,7 +110,8 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             // Inward entries for this party (as supplier) — exclude auto-linked [PB:] entries to avoid double-counting PurchaseBills
             const inwardItems = materialEntries.filter((m) => m.supplierId === p.id && !(m.challanNo || '').includes('[PB:'));
             const partyPurchaseBills = purchaseBills.filter((b) => b.partyId === p.id ||
-                (b.partyName || '').trim().toLowerCase() === p.name.trim().toLowerCase());
+                ((0, nameCheck_1.normalizeEntityName)(b.partyName || '') !== '' &&
+                    (0, nameCheck_1.normalizeEntityName)(b.partyName || '') === (0, nameCheck_1.normalizeEntityName)(p.name)));
             let inwardTotal = inwardItems.reduce((sum, m) => sum + Number(m.amount || 0), 0) +
                 partyPurchaseBills.reduce((sum, b) => sum + Number(b.totalAmount || 0), 0);
             // Outward challans for this party (as client)

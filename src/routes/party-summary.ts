@@ -2,6 +2,7 @@ import express, { Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { normalizeEntityName } from '../utils/nameCheck';
 
 const router = express.Router();
 
@@ -124,7 +125,8 @@ router.get(
         const partyPurchaseBills = purchaseBills.filter(
           (b) =>
             b.partyId === p.id ||
-            (b.partyName || '').trim().toLowerCase() === p.name.trim().toLowerCase()
+            (normalizeEntityName(b.partyName || '') !== '' &&
+              normalizeEntityName(b.partyName || '') === normalizeEntityName(p.name))
         );
         let inwardTotal =
           inwardItems.reduce((sum, m) => sum + Number(m.amount || 0), 0) +

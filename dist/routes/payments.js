@@ -8,6 +8,7 @@ const zod_1 = require("zod");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const pagination_1 = require("../utils/pagination");
+const nameCheck_1 = require("../utils/nameCheck");
 const router = (0, express_1.Router)();
 const paymentSchema = zod_1.z.object({
     date: zod_1.z.string().min(1),
@@ -80,7 +81,7 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
         const partyKeyByName = new Map();
         const getOrCreateAccount = (info) => {
             const cleanName = String(info.name || 'Unknown Account').trim() || 'Unknown Account';
-            const normName = cleanName.toLowerCase();
+            const normName = (0, nameCheck_1.normalizeEntityName)(cleanName) || cleanName.toLowerCase();
             const existingKey = (info.partyId && partyById.get(info.partyId)) ||
                 partyKeyByName.get(normName);
             if (existingKey && accountMap.has(existingKey)) {

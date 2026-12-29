@@ -3,6 +3,7 @@ import { z } from 'zod';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
 import { parsePagination, buildPaginationMeta } from '../utils/pagination';
+import { normalizeEntityName } from '../utils/nameCheck';
 
 const router = Router();
 
@@ -126,7 +127,7 @@ router.get(
         gstin?: string | null;
       }): LedgerAccount => {
         const cleanName = String(info.name || 'Unknown Account').trim() || 'Unknown Account';
-        const normName = cleanName.toLowerCase();
+        const normName = normalizeEntityName(cleanName) || cleanName.toLowerCase();
         const existingKey =
           (info.partyId && partyById.get(info.partyId)) ||
           partyKeyByName.get(normName);
