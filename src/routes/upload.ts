@@ -76,7 +76,14 @@ export async function serveUploadedFileFallback(req: Request, res: Response, nex
       if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
       await fs.promises.writeFile(path.join(uploadsDir, filename), row.data);
     } catch {}
-    res.setHeader('Content-Type', row.mimeType || 'application/octet-stream');
+    const contentType =
+      row.mimeType && row.mimeType !== 'application/octet-stream'
+        ? row.mimeType
+        : filename.toLowerCase().endsWith('.pdf')
+        ? 'application/pdf'
+        : 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
     res.setHeader('Cache-Control', 'public, max-age=31536000');
     return res.send(row.data);
   } catch {
@@ -313,7 +320,14 @@ router.post('/base64', requireAuth, async (req: Request, res: Response) => {
         .replace(/[^a-zA-Z0-9_-]/g, '_')
         .slice(0, 30) || 'photo';
     const finalName = `${Date.now()}-${Math.round(Math.random() * 1e9)}-${sanitizedBase}.${ext}`;
-    fs.writeFileSync(path.join(uploadsDir, finalName), buffer);
+    const finalPath = path.join(uploadsDir, finalName);
+    fs.writeFileSync(finalPath, buffer);
+    await persistFileToDb({
+      path: finalPath,
+      filename: finalName,
+      mimetype: detectedMime,
+      size: buffer.length,
+    } as Express.Multer.File);
 
     const fileUrl = `/uploads/${finalName}`;
     const primary = {

@@ -79,7 +79,13 @@ async function serveUploadedFileFallback(req, res, next) {
             await fs_1.default.promises.writeFile(path_1.default.join(exports.uploadsDir, filename), row.data);
         }
         catch { }
-        res.setHeader('Content-Type', row.mimeType || 'application/octet-stream');
+        const contentType = row.mimeType && row.mimeType !== 'application/octet-stream'
+            ? row.mimeType
+            : filename.toLowerCase().endsWith('.pdf')
+                ? 'application/pdf'
+                : 'application/octet-stream';
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
         res.setHeader('Cache-Control', 'public, max-age=31536000');
         return res.send(row.data);
     }
@@ -295,7 +301,14 @@ router.post('/base64', auth_1.requireAuth, async (req, res) => {
             .replace(/[^a-zA-Z0-9_-]/g, '_')
             .slice(0, 30) || 'photo';
         const finalName = `${Date.now()}-${Math.round(Math.random() * 1e9)}-${sanitizedBase}.${ext}`;
-        fs_1.default.writeFileSync(path_1.default.join(exports.uploadsDir, finalName), buffer);
+        const finalPath = path_1.default.join(exports.uploadsDir, finalName);
+        fs_1.default.writeFileSync(finalPath, buffer);
+        await persistFileToDb({
+            path: finalPath,
+            filename: finalName,
+            mimetype: detectedMime,
+            size: buffer.length,
+        });
         const fileUrl = `/uploads/${finalName}`;
         const primary = {
             url: fileUrl,
