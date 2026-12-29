@@ -7,7 +7,7 @@ import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 import { archiveUniqueValue, isForeignKeyError } from '../utils/deleteHelper';
 import { logAuditNonBlocking } from '../utils/auditHelper';
 import { getOpeningStockBalance, setOpeningStockMovement } from '../utils/openingStockHelper';
-import { findDuplicateName } from '../utils/nameCheck';
+import { findDuplicateName, normalizeEntityName } from '../utils/nameCheck';
 import { invalidateFactoryDashboardCache } from './factory-dashboard';
 import { invalidateCapacityKpisCache } from './production-capacity';
 
@@ -260,9 +260,95 @@ router.delete(
   }
 );
 
+let didMergeDuplicateRawMaterials = false;
+
+async function mergeDuplicateRawMaterialsOnce() {
+  if (didMergeDuplicateRawMaterials) return;
+  didMergeDuplicateRawMaterials = true;
+  try {
+    const all = await prisma.rawMaterial.findMany({
+      where: { deletedAt: null },
+      orderBy: [{ minStock: 'desc' }, { createdAt: 'asc' }],
+    });
+    const groups = new Map<string, typeof all>();
+    for (const m of all) {
+      const key = normalizeEntityName(m.name);
+      if (!key || key.length < 2) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(m);
+    }
+
+    for (const group of groups.values()) {
+      if (group.length <= 1) continue;
+      const primary = group[0];
+      let pStock = Number(primary.currentStock || 0);
+      let pRate = Number(primary.avgPurchaseRate || 0);
+
+      for (const dup of group.slice(1)) {
+        const dStock = Number(dup.currentStock || 0);
+        const dRate = Number(dup.avgPurchaseRate || 0);
+        const totalStock = pStock + dStock;
+        const weightedRate =
+          totalStock > 0
+            ? (pStock * pRate + dStock * dRate) / totalStock
+            : pRate || dRate;
+
+        await prisma.$transaction(async (tx) => {
+          await tx.materialEntry.updateMany({
+            where: { rawMaterialId: dup.id },
+            data: { rawMaterialId: primary.id },
+          });
+          await tx.stockMovement.updateMany({
+            where: { itemType: StockItemType.RAW_MATERIAL, itemId: dup.id },
+            data: { itemId: primary.id },
+          });
+          const dupRecipeItems = await tx.recipeItem.findMany({
+            where: { rawMaterialId: dup.id },
+          });
+          for (const ri of dupRecipeItems) {
+            const existsInRecipe = await tx.recipeItem.findFirst({
+              where: { recipeId: ri.recipeId, rawMaterialId: primary.id },
+            });
+            if (existsInRecipe) {
+              await tx.recipeItem.delete({ where: { id: ri.id } });
+            } else {
+              await tx.recipeItem.update({
+                where: { id: ri.id },
+                data: { rawMaterialId: primary.id },
+              });
+            }
+          }
+          await tx.rawMaterial.update({
+            where: { id: primary.id },
+            data: {
+              currentStock: new Prisma.Decimal(totalStock.toFixed(2)),
+              avgPurchaseRate: new Prisma.Decimal(weightedRate.toFixed(2)),
+            },
+          });
+          await tx.rawMaterial.update({
+            where: { id: dup.id },
+            data: {
+              deletedAt: new Date(),
+              currentStock: new Prisma.Decimal(0),
+              name: archiveUniqueValue(dup.name, dup.id),
+            },
+          });
+        });
+
+        pStock = totalStock;
+        pRate = weightedRate;
+      }
+    }
+  } catch (err) {
+    didMergeDuplicateRawMaterials = false;
+    console.error('Error auto-merging duplicate raw materials:', err);
+  }
+}
+
 // GET /api/raw-materials - List paginated raw materials
 router.get('/', requireAuth, requirePermission('canAccessFactory'), async (req: Request, res: Response) => {
   try {
+    await mergeDuplicateRawMaterialsOnce();
     const { categoryId, lowStock } = req.query;
     const { page, limit, skip, search } = parsePagination(req.query);
 
