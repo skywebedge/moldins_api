@@ -25,22 +25,39 @@ function normalizeMovementQty(qty, movUnit, targetUnit, kgConversionFactor) {
     if (!mU || !tU || mU === tU)
         return qty;
     const cftToKg = kgConversionFactor && kgConversionFactor > 1 ? kgConversionFactor : 48;
-    if (tU === 'CFT' && (mU === 'KG' || mU === 'KGS'))
+    const bagToKg = kgConversionFactor && kgConversionFactor > 1 ? kgConversionFactor : 50;
+    const isKg = (u) => u === 'KG' || u === 'KGS';
+    const isGram = (u) => u === 'GRAM' || u === 'G' || u === 'GM' || u === 'GRAMS';
+    const isTonne = (u) => u === 'TONNE' || u === 'TON' || u === 'MT';
+    const isLitre = (u) => u === 'LITRE' || u === 'LITRES' || u === 'LTR' || u === 'L';
+    const isMl = (u) => u === 'ML';
+    const isBag = (u) => u === 'BAG' || u === 'BAGS';
+    if (tU === 'CFT' && isKg(mU))
         return qty / cftToKg;
-    if (tU === 'CFT' && (mU === 'GRAM' || mU === 'G' || mU === 'GM'))
+    if (tU === 'CFT' && isGram(mU))
         return qty / 1000 / cftToKg;
-    if (tU === 'CFT' && (mU === 'TONNE' || mU === 'TON'))
+    if (tU === 'CFT' && isTonne(mU))
         return (qty * 1000) / cftToKg;
-    if (tU === 'KG' && mU === 'CFT')
+    if (isKg(tU) && mU === 'CFT')
         return qty * cftToKg;
-    if (tU === 'KG' && (mU === 'GRAM' || mU === 'G' || mU === 'GM'))
+    if (isKg(tU) && isGram(mU))
         return qty / 1000;
-    if (tU === 'KG' && (mU === 'TONNE' || mU === 'TON'))
+    if (isKg(tU) && isTonne(mU))
         return qty * 1000;
-    if ((tU === 'GRAM' || tU === 'G') && mU === 'KG')
+    if (isKg(tU) && isBag(mU))
+        return qty * bagToKg;
+    if (isGram(tU) && isKg(mU))
         return qty * 1000;
-    if (tU === 'TONNE' && mU === 'KG')
+    if (isTonne(tU) && isKg(mU))
         return qty / 1000;
+    if (isBag(tU) && isKg(mU))
+        return qty / bagToKg;
+    if (isBag(tU) && isGram(mU))
+        return qty / 1000 / bagToKg;
+    if (isLitre(tU) && isMl(mU))
+        return qty / 1000;
+    if (isMl(tU) && isLitre(mU))
+        return qty * 1000;
     return qty;
 }
 /**
@@ -132,6 +149,11 @@ async function computeSyncedStock(tx, itemType, itemId) {
     for (const m of movements) {
         const rk = m.referenceType && m.referenceId ? `${m.referenceType}:${m.referenceId}` : '';
         if (m.referenceType && trackedRefTypes.has(m.referenceType) && m.referenceId && !activeRefSet.has(rk)) {
+            continue;
+        }
+        const isOpening = m.referenceType === 'OPENING_STOCK';
+        const movDate = (rk && refDateMap.get(rk)) || toDateKey(m.createdAt);
+        if (!isOpening && openingDateKey && movDate && movDate < openingDateKey) {
             continue;
         }
         const qty = normalizeMovementQty(Number(m.quantity) || 0, m.unit, targetUnit, kgFactor);

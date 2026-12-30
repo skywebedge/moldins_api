@@ -110,9 +110,9 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
             accountMap.set(key, acc);
             return acc;
         };
-        // Seed party master
+        // Seed party master (including any non-zero Opening Balance)
         for (const p of parties) {
-            getOrCreateAccount({
+            const acc = getOrCreateAccount({
                 partyId: p.id,
                 name: p.name,
                 nameHindi: p.nameHindi,
@@ -121,6 +121,21 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                 address: p.address,
                 gstin: p.gstin,
             });
+            const ob = Number(p.openingBalance || 0);
+            if (ob !== 0) {
+                const obDate = p.createdAt ? p.createdAt.toISOString().split('T')[0] : '2000-01-01';
+                acc.entries.push({
+                    id: `ob-${p.id}`,
+                    date: obDate,
+                    sortKey: `0000-00-00T00-${p.id}`,
+                    particulars: 'Opening Balance (शुरुआती बकाया)',
+                    source: 'PAYMENT',
+                    debit: ob > 0 ? ob : 0,
+                    credit: ob < 0 ? Math.abs(ob) : 0,
+                    balance: 0,
+                    drCr: ob >= 0 ? 'Dr' : 'Cr',
+                });
+            }
         }
         // 1. Delivery Challans (Goods, Freight/Loading, GST, Cash Receipt)
         for (const c of challans) {

@@ -104,6 +104,10 @@ router.get('/register', auth_1.requireAuth, (0, auth_1.requirePermission)('canAc
                 continue;
             }
             const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(mov.createdAt);
+            const openDate = openingDateMap.get(mov.itemId)?.dateKey;
+            if (!isOpeningEntry && openDate && movDate && movDate < openDate) {
+                continue;
+            }
             acc.totalAllMovements += qty;
             if (isOpeningEntry || (fromDate && movDate && movDate < fromDate)) {
                 acc.opening += qty;

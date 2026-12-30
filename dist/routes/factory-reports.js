@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
+const client_1 = require("@prisma/client");
 const prisma_1 = __importDefault(require("../prisma"));
 const auth_1 = require("../middleware/auth");
 const productGradeSync_1 = require("../utils/productGradeSync");
@@ -108,12 +109,46 @@ router.get('/all', auth_1.requireAuth, (0, auth_1.requirePermission)('canViewRep
             ...challans.flatMap((c) => c.items.map((it) => it.productId)),
         ];
         const gradeMap = await (0, productGradeSync_1.getLatestProductionGradeMap)(allProductIds);
+        const prodIds = productions.map((p) => p.id);
+        const rawMovements = prodIds.length
+            ? await prisma_1.default.stockMovement.findMany({
+                where: {
+                    itemType: client_1.StockItemType.RAW_MATERIAL,
+                    referenceType: 'DAILY_PRODUCTION',
+                    referenceId: { in: prodIds },
+                    deletedAt: null,
+                },
+                select: {
+                    itemId: true,
+                    quantity: true,
+                    unit: true,
+                    referenceId: true,
+                },
+            })
+            : [];
+        const rmMap = new Map(rawMaterials.map((r) => [r.id, r]));
+        const prodMaterialsMap = new Map();
+        for (const mov of rawMovements) {
+            if (!mov.referenceId)
+                continue;
+            const rm = rmMap.get(mov.itemId);
+            const arr = prodMaterialsMap.get(mov.referenceId) || [];
+            arr.push({
+                rawMaterialId: mov.itemId,
+                rawMaterialName: rm?.name || 'Raw Material',
+                rawMaterialNameHindi: rm?.nameHindi || null,
+                quantity: Math.abs(Number(mov.quantity) || 0),
+                unit: mov.unit || rm?.unit || 'KG',
+            });
+            prodMaterialsMap.set(mov.referenceId, arr);
+        }
         const syncedProducts = products.map((p) => ({
             ...p,
             grade: gradeMap.get(p.id) || p.grade,
         }));
         const syncedProductions = productions.map((p) => ({
             ...p,
+            materials: prodMaterialsMap.get(p.id) || [],
             product: p.product
                 ? { ...p.product, grade: gradeMap.get(p.product.id) || p.product.grade }
                 : p.product,

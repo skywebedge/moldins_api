@@ -88,7 +88,36 @@ async function findApplicableRecipe(productId, grade) {
         if (productRecipe)
             return productRecipe;
     }
-    // 3. If not found, check generic recipe (unlinked to any specific product) for this grade
+    // 3. If not found, match by normalized product name (consistent with production capacity & UI)
+    if (productId) {
+        const product = await prisma_1.default.product.findUnique({
+            where: { id: productId },
+            select: { name: true },
+        });
+        if (product?.name) {
+            const normalize = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/mm/g, 'm').replace(/pavor|pavar/g, 'paver');
+            const pNorm = normalize(product.name);
+            if (pNorm.length >= 4) {
+                const allRecipes = await prisma_1.default.recipe.findMany({
+                    where: { deletedAt: null },
+                    include: {
+                        items: {
+                            include: {
+                                rawMaterial: true,
+                            },
+                        },
+                    },
+                });
+                const nameMatched = allRecipes.find((r) => {
+                    const rNorm = normalize(r.name);
+                    return rNorm === pNorm || (rNorm.length >= 4 && (rNorm.includes(pNorm) || pNorm.includes(rNorm)));
+                });
+                if (nameMatched)
+                    return nameMatched;
+            }
+        }
+    }
+    // 4. If not found, check generic recipe (unlinked to any specific product) for this grade
     if (grade) {
         const gradeRecipe = await prisma_1.default.recipe.findFirst({
             where: {
@@ -107,7 +136,7 @@ async function findApplicableRecipe(productId, grade) {
         if (gradeRecipe)
             return gradeRecipe;
     }
-    // 4. Do not fall back to another product's recipe
+    // 5. Do not fall back to another product's recipe
     return null;
 }
 // GET /api/daily-production/recipe-estimate - Calculate recipe consumption estimate
@@ -614,12 +643,15 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManagePro
             }
         }
         else {
-            // If user provided values are 0 but recipe exists, compute from recipe
+            // If user provided values are 0 but recipe exists, compute ALL recipe items (cement, aggregate, color, chemical, etc.)
+            const addedMatIds = new Set();
             if (recipe && recipe.items.length > 0) {
                 const targetUnit = Number(recipe.targetUnit) || 1;
                 const ratio = Number(piecesProduced) / targetUnit;
                 for (const item of recipe.items) {
                     const recipeConsumption = Number(item.quantity) * ratio;
+                    if (recipeConsumption <= 0 || !item.rawMaterialId)
+                        continue;
                     const matName = item.rawMaterial.name.toLowerCase();
                     if (matName.includes('cement')) {
                         if (cementUsedKg === 0)
@@ -645,25 +677,33 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canManagePro
                         if (glovesUsed === 0)
                             glovesUsed = recipeConsumption;
                     }
+                    if (!addedMatIds.has(item.rawMaterialId)) {
+                        addedMatIds.add(item.rawMaterialId);
+                        rawMaterialDeductions.push({
+                            rawMaterialId: item.rawMaterialId,
+                            quantity: recipeConsumption,
+                            unit: item.unit || item.rawMaterial.unit || 'KG',
+                        });
+                    }
                 }
             }
-            // Add to deduction list if positive and material ID mapped
-            if (cementId && cementUsedKg > 0) {
+            // Also include any manually-entered legacy column quantities not already covered by recipe
+            if (cementId && cementUsedKg > 0 && !addedMatIds.has(cementId)) {
                 rawMaterialDeductions.push({ rawMaterialId: cementId, quantity: cementUsedKg, unit: 'KG' });
             }
-            if (hardenerId && hardenerUsedGram > 0) {
+            if (hardenerId && hardenerUsedGram > 0 && !addedMatIds.has(hardenerId)) {
                 rawMaterialDeductions.push({ rawMaterialId: hardenerId, quantity: hardenerUsedGram, unit: 'GRAM' });
             }
-            if (agg20Id && aggregate20mm > 0) {
+            if (agg20Id && aggregate20mm > 0 && !addedMatIds.has(agg20Id)) {
                 rawMaterialDeductions.push({ rawMaterialId: agg20Id, quantity: aggregate20mm, unit: 'KG' });
             }
-            if (agg10Id && aggregate10mm > 0) {
+            if (agg10Id && aggregate10mm > 0 && !addedMatIds.has(agg10Id)) {
                 rawMaterialDeductions.push({ rawMaterialId: agg10Id, quantity: aggregate10mm, unit: 'KG' });
             }
-            if (crusherSandId && crusherSand > 0) {
+            if (crusherSandId && crusherSand > 0 && !addedMatIds.has(crusherSandId)) {
                 rawMaterialDeductions.push({ rawMaterialId: crusherSandId, quantity: crusherSand, unit: 'KG' });
             }
-            if (glovesId && glovesUsed > 0) {
+            if (glovesId && glovesUsed > 0 && !addedMatIds.has(glovesId)) {
                 rawMaterialDeductions.push({ rawMaterialId: glovesId, quantity: glovesUsed, unit: 'NOS' });
             }
         }
@@ -865,6 +905,28 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canManageP
                 ]);
                 for (const matId of affectedMatIds) {
                     await (0, material_entries_1.syncRawMaterialStock)(tx, matId);
+                }
+            }
+            else if (b.piecesProduced !== undefined &&
+                Number(existing.piecesProduced) > 0 &&
+                pieces !== Number(existing.piecesProduced)) {
+                // Proportionally scale existing raw material consumption movements when pieces change without explicit materials array
+                const scaleRatio = pieces / Number(existing.piecesProduced);
+                const oldMovements = await tx.stockMovement.findMany({
+                    where: {
+                        referenceType: 'DAILY_PRODUCTION',
+                        referenceId: id,
+                        itemType: client_1.StockItemType.RAW_MATERIAL,
+                        deletedAt: null,
+                    },
+                });
+                for (const mov of oldMovements) {
+                    const newQty = Number(mov.quantity) * scaleRatio;
+                    await tx.stockMovement.update({
+                        where: { id: mov.id },
+                        data: { quantity: new client_1.Prisma.Decimal(Number(newQty.toFixed(4))) },
+                    });
+                    await (0, material_entries_1.syncRawMaterialStock)(tx, mov.itemId);
                 }
             }
             const syncedGrade = String(b.grade || prod.grade || existing.grade);

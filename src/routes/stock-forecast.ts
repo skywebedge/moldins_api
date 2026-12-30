@@ -120,6 +120,10 @@ router.get('/register', requireAuth, requirePermission('canAccessFactory'), asyn
         continue;
       }
       const movDate = (refKey && refDateMap.get(refKey)) || toDateKey(mov.createdAt);
+      const openDate = openingDateMap.get(mov.itemId)?.dateKey;
+      if (!isOpeningEntry && openDate && movDate && movDate < openDate) {
+        continue;
+      }
 
       acc.totalAllMovements += qty;
 

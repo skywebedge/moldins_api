@@ -1,7 +1,8 @@
 import express, { Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
+import { Prisma, StockItemType, StockMovementType } from '@prisma/client';
 import prisma from '../prisma';
 import { requireAuth, requirePermission } from '../middleware/auth';
+import { normalizeMovementQty } from '../utils/openingStockHelper';
 
 const router = express.Router();
 
@@ -53,6 +54,9 @@ router.get(
         rawMaterials,
         weekProductions,
         weekChallans,
+        monthProdsForConsumption,
+        monthEntriesForConsumption,
+        rawConsumptionMovements,
       ] = await Promise.all([
         prisma.dailyProduction.aggregate({
           where: {
@@ -103,6 +107,7 @@ router.get(
             name: true,
             nameHindi: true,
             unit: true,
+            kgConversionFactor: true,
             currentStock: true,
             minStock: true,
             category: { select: { name: true } },
@@ -122,6 +127,37 @@ router.get(
             date: { gte: sevenDaysAgo },
           },
           select: { date: true, items: { select: { pieces: true } } },
+        }),
+        prisma.dailyProduction.findMany({
+          where: {
+            deletedAt: null,
+            productionDate: { gte: monthStart, lte: todayEnd },
+          },
+          select: { id: true, productionDate: true },
+        }),
+        prisma.materialEntry.findMany({
+          where: {
+            deletedAt: null,
+            entryType: 'USAGE',
+            entryDate: { gte: monthStart, lte: todayEnd },
+          },
+          select: { id: true, entryDate: true },
+        }),
+        prisma.stockMovement.findMany({
+          where: {
+            deletedAt: null,
+            itemType: StockItemType.RAW_MATERIAL,
+            movementType: { in: [StockMovementType.PRODUCTION_CONSUMPTION, StockMovementType.USAGE] },
+            createdAt: { gte: new Date(monthStart.getTime() - 7 * 24 * 60 * 60 * 1000) },
+          },
+          select: {
+            itemId: true,
+            quantity: true,
+            unit: true,
+            referenceType: true,
+            referenceId: true,
+            createdAt: true,
+          },
         }),
       ]);
 
@@ -192,6 +228,68 @@ router.get(
         });
       }
 
+      // 6. Today & Monthly Raw Material Consumption (from production + usage stock movements)
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const monthStartKey = monthStart.toISOString().slice(0, 10);
+      const prodDateMap = new Map(
+        monthProdsForConsumption.map((p) => [p.id, p.productionDate.toISOString().slice(0, 10)])
+      );
+      const entryDateMap = new Map(
+        monthEntriesForConsumption.map((e) => [e.id, e.entryDate.toISOString().slice(0, 10)])
+      );
+      const rmLookup = new Map(rawMaterials.map((rm) => [rm.id, rm]));
+      const consumptionStats = new Map<string, { todayQty: number; monthQty: number }>();
+
+      for (const mov of rawConsumptionMovements) {
+        const rm = rmLookup.get(mov.itemId);
+        if (!rm) continue;
+        let dateKey = mov.createdAt.toISOString().slice(0, 10);
+        if ((mov.referenceType === 'DAILY_PRODUCTION' || mov.referenceType === 'PRODUCTION') && mov.referenceId) {
+          const pd = prodDateMap.get(mov.referenceId);
+          if (!pd) continue; // outside current month or deleted
+          dateKey = pd;
+        } else if (mov.referenceType === 'MATERIAL_ENTRY' && mov.referenceId) {
+          const ed = entryDateMap.get(mov.referenceId);
+          if (!ed) continue;
+          dateKey = ed;
+        } else if (dateKey < monthStartKey) {
+          continue;
+        }
+
+        const absNorm = Math.abs(
+          normalizeMovementQty(
+            Number(mov.quantity) || 0,
+            mov.unit,
+            rm.unit,
+            Number(rm.kgConversionFactor || 0)
+          )
+        );
+        if (absNorm <= 0) continue;
+
+        const cur = consumptionStats.get(rm.id) || { todayQty: 0, monthQty: 0 };
+        cur.monthQty += absNorm;
+        if (dateKey === todayKey) {
+          cur.todayQty += absNorm;
+        }
+        consumptionStats.set(rm.id, cur);
+      }
+
+      const materialConsumption = rawMaterials
+        .map((rm) => {
+          const st = consumptionStats.get(rm.id) || { todayQty: 0, monthQty: 0 };
+          return {
+            id: rm.id,
+            name: rm.name,
+            nameHindi: rm.nameHindi,
+            category: rm.category?.name || '—',
+            unit: rm.unit,
+            todayQty: Math.round((st.todayQty + Number.EPSILON) * 100) / 100,
+            monthQty: Math.round((st.monthQty + Number.EPSILON) * 100) / 100,
+            currentStock: Math.round((Number(rm.currentStock || 0) + Number.EPSILON) * 100) / 100,
+          };
+        })
+        .sort((a, b) => b.todayQty - a.todayQty || b.monthQty - a.monthQty || a.name.localeCompare(b.name));
+
       const responsePayload = {
         kpis: {
           productionToday,
@@ -204,6 +302,7 @@ router.get(
         },
         chartData,
         lowStockMaterials: lowStockMaterials.filter((m) => m.isLow || m.status === 'WARNING'),
+        materialConsumption,
         allMaterialsCount: rawMaterials.length,
       };
 
