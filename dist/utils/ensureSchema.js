@@ -27,8 +27,14 @@ const MISSING_COLUMN_PATCHES = [
     { table: 'item_issues', column: 'consumableId', definition: 'VARCHAR(191) NULL' },
     { table: 'item_issues', column: 'photoUrl', definition: 'TEXT NULL' },
     { table: 'item_issues', column: 'isConsumable', definition: 'TINYINT(1) NOT NULL DEFAULT 0' },
-    // PaymentTransaction receipt photo column
+    // PaymentTransaction receipt photo & settlementDate columns
     { table: 'payment_transactions', column: 'photoUrl', definition: 'TEXT NULL' },
+    { table: 'payment_transactions', column: 'settlementDate', definition: 'DATETIME(3) NULL' },
+    // DailyExpense party link & settlementDate columns
+    { table: 'daily_expenses', column: 'partyId', definition: 'VARCHAR(191) NULL' },
+    { table: 'daily_expenses', column: 'settlementDate', definition: 'DATETIME(3) NULL' },
+    // SubContractorLedger settlementDate column
+    { table: 'sub_contractor_ledger', column: 'settlementDate', definition: 'DATETIME(3) NULL' },
     // FactoryMaintenance logbook columns
     { table: 'factory_maintenance', column: 'entryType', definition: "VARCHAR(50) NOT NULL DEFAULT 'MAINTENANCE'" },
     { table: 'factory_maintenance', column: 'hoursRun', definition: 'DECIMAL(8, 2) NOT NULL DEFAULT 0.00' },
