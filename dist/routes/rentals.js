@@ -23,6 +23,8 @@ const rentalSchema = zod_1.z.object({
     totalAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional(),
     billingType: zod_1.z.enum(['DAILY', 'HOURLY', 'IN_HOUSE_TIMING']).optional(),
     paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CASH),
+    dieselAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional(),
+    dieselLitres: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).optional(),
     photoUrl: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
 });
@@ -97,7 +99,14 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
         };
         const enrichedRentals = rentals.map((r) => {
             const dieselAmount = dieselExpenses
-                .filter((e) => matchesMachine(r.itemRented || '', `${e.expenseHead || ''} ${e.remarks || ''}`))
+                .filter((e) => {
+                const rem = e.remarks || '';
+                if (rem.includes(`[RentalDiesel:${r.id}]`))
+                    return true;
+                if (rem.includes('[RentalDiesel:'))
+                    return false;
+                return matchesMachine(r.itemRented || '', `${e.expenseHead || ''} ${rem}`);
+            })
                 .reduce((s, e) => s + Number(e.amount || 0), 0);
             const maintenanceAmount = maintenances
                 .filter((m) => matchesMachine(r.itemRented || '', m.itemMachine || ''))
@@ -109,7 +118,9 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             };
         });
         const dieselLogRows = [
-            ...dieselExpenses.map((e) => ({
+            ...dieselExpenses
+                .filter((e) => !(e.remarks || '').includes('[RentalDiesel:'))
+                .map((e) => ({
                 id: `diesel_exp_${e.id}`,
                 rentalDate: e.expenseDate,
                 fromDate: e.expenseDate,
@@ -175,20 +186,39 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
             : data.totalAmount !== undefined && Number(data.totalAmount) > 0
                 ? new client_1.Prisma.Decimal(Number(data.totalAmount))
                 : new client_1.Prisma.Decimal(finalDays * rate);
-        const rental = await prisma_1.default.factoryRental.create({
-            data: {
-                rentalDate: data.rentalDate ? new Date(data.rentalDate) : new Date(),
-                itemRented: data.itemRented,
-                ratePerDay: new client_1.Prisma.Decimal(rate),
-                fromDate: new Date(data.fromDate),
-                toDate: new Date(data.toDate),
-                totalDays: new client_1.Prisma.Decimal(finalDays),
-                totalAmount,
-                paymentMode: data.paymentMode,
-                photoUrl: data.photoUrl,
-                remarks: data.remarks,
-                createdBy: req.user?.name,
-            },
+        const dieselAmtNum = Number(data.dieselAmount || 0);
+        const dieselLitresNum = Number(data.dieselLitres || 0);
+        const rental = await prisma_1.default.$transaction(async (tx) => {
+            const created = await tx.factoryRental.create({
+                data: {
+                    rentalDate: data.rentalDate ? new Date(data.rentalDate) : new Date(),
+                    itemRented: data.itemRented,
+                    ratePerDay: new client_1.Prisma.Decimal(rate),
+                    fromDate: new Date(data.fromDate),
+                    toDate: new Date(data.toDate),
+                    totalDays: new client_1.Prisma.Decimal(finalDays),
+                    totalAmount,
+                    paymentMode: data.paymentMode,
+                    photoUrl: data.photoUrl,
+                    remarks: data.remarks,
+                    createdBy: req.user?.name,
+                },
+            });
+            if (dieselAmtNum > 0) {
+                const litreTag = dieselLitresNum > 0 ? `${dieselLitresNum} Ltr • ` : '';
+                await tx.dailyExpense.create({
+                    data: {
+                        expenseDate: created.rentalDate,
+                        expenseHead: `Fuel & Diesel — ${data.itemRented}`,
+                        amount: new client_1.Prisma.Decimal(dieselAmtNum),
+                        paidBy: req.user?.name || 'Factory',
+                        paymentMode: data.paymentMode,
+                        remarks: `[RentalDiesel:${created.id}] ${litreTag}${data.remarks || 'Diesel Filled'}`,
+                        createdBy: req.user?.name,
+                    },
+                });
+            }
+            return created;
         });
         return res.status(201).json({
             success: true,
