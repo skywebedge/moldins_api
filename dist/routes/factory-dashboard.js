@@ -200,30 +200,28 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
             });
         }
         // 6. Today & Monthly Raw Material Consumption (from production + usage stock movements)
-        const todayKey = new Date().toISOString().slice(0, 10);
-        const monthStartKey = monthStart.toISOString().slice(0, 10);
-        const prodDateMap = new Map(monthProdsForConsumption.map((p) => [p.id, p.productionDate.toISOString().slice(0, 10)]));
-        const entryDateMap = new Map(monthEntriesForConsumption.map((e) => [e.id, e.entryDate.toISOString().slice(0, 10)]));
+        const prodDateMap = new Map(monthProdsForConsumption.map((p) => [p.id, p.productionDate]));
+        const entryDateMap = new Map(monthEntriesForConsumption.map((e) => [e.id, e.entryDate]));
         const rmLookup = new Map(rawMaterials.map((rm) => [rm.id, rm]));
         const consumptionStats = new Map();
         for (const mov of rawConsumptionMovements) {
             const rm = rmLookup.get(mov.itemId);
             if (!rm)
                 continue;
-            let dateKey = mov.createdAt.toISOString().slice(0, 10);
+            let movDt = mov.createdAt;
             if ((mov.referenceType === 'DAILY_PRODUCTION' || mov.referenceType === 'PRODUCTION') && mov.referenceId) {
                 const pd = prodDateMap.get(mov.referenceId);
                 if (!pd)
                     continue; // outside current month or deleted
-                dateKey = pd;
+                movDt = pd;
             }
             else if (mov.referenceType === 'MATERIAL_ENTRY' && mov.referenceId) {
                 const ed = entryDateMap.get(mov.referenceId);
                 if (!ed)
                     continue;
-                dateKey = ed;
+                movDt = ed;
             }
-            else if (dateKey < monthStartKey) {
+            else if (movDt < monthStart || movDt > todayEnd) {
                 continue;
             }
             const absNorm = Math.abs((0, openingStockHelper_1.normalizeMovementQty)(Number(mov.quantity) || 0, mov.unit, rm.unit, Number(rm.kgConversionFactor || 0)));
@@ -231,7 +229,7 @@ router.get('/stats', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcces
                 continue;
             const cur = consumptionStats.get(rm.id) || { todayQty: 0, monthQty: 0 };
             cur.monthQty += absNorm;
-            if (dateKey === todayKey) {
+            if (movDt >= todayStart && movDt <= todayEnd) {
                 cur.todayQty += absNorm;
             }
             consumptionStats.set(rm.id, cur);

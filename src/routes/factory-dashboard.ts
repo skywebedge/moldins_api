@@ -229,13 +229,11 @@ router.get(
       }
 
       // 6. Today & Monthly Raw Material Consumption (from production + usage stock movements)
-      const todayKey = new Date().toISOString().slice(0, 10);
-      const monthStartKey = monthStart.toISOString().slice(0, 10);
       const prodDateMap = new Map(
-        monthProdsForConsumption.map((p) => [p.id, p.productionDate.toISOString().slice(0, 10)])
+        monthProdsForConsumption.map((p) => [p.id, p.productionDate])
       );
       const entryDateMap = new Map(
-        monthEntriesForConsumption.map((e) => [e.id, e.entryDate.toISOString().slice(0, 10)])
+        monthEntriesForConsumption.map((e) => [e.id, e.entryDate])
       );
       const rmLookup = new Map(rawMaterials.map((rm) => [rm.id, rm]));
       const consumptionStats = new Map<string, { todayQty: number; monthQty: number }>();
@@ -243,16 +241,16 @@ router.get(
       for (const mov of rawConsumptionMovements) {
         const rm = rmLookup.get(mov.itemId);
         if (!rm) continue;
-        let dateKey = mov.createdAt.toISOString().slice(0, 10);
+        let movDt: Date = mov.createdAt;
         if ((mov.referenceType === 'DAILY_PRODUCTION' || mov.referenceType === 'PRODUCTION') && mov.referenceId) {
           const pd = prodDateMap.get(mov.referenceId);
           if (!pd) continue; // outside current month or deleted
-          dateKey = pd;
+          movDt = pd;
         } else if (mov.referenceType === 'MATERIAL_ENTRY' && mov.referenceId) {
           const ed = entryDateMap.get(mov.referenceId);
           if (!ed) continue;
-          dateKey = ed;
-        } else if (dateKey < monthStartKey) {
+          movDt = ed;
+        } else if (movDt < monthStart || movDt > todayEnd) {
           continue;
         }
 
@@ -268,7 +266,7 @@ router.get(
 
         const cur = consumptionStats.get(rm.id) || { todayQty: 0, monthQty: 0 };
         cur.monthQty += absNorm;
-        if (dateKey === todayKey) {
+        if (movDt >= todayStart && movDt <= todayEnd) {
           cur.todayQty += absNorm;
         }
         consumptionStats.set(rm.id, cur);
