@@ -763,6 +763,7 @@ model SubContractorLedger {
   paidAmount      Decimal      @default(0.00) @db.Decimal(15, 2)
   balanceAmount   Decimal      @db.Decimal(15, 2) // AUTO: workAmount - paidAmount
   paymentMode     PaymentMode  @default(CASH)
+  settlementDate  DateTime?
   remarks         String?
 
   createdBy       String?
@@ -784,6 +785,8 @@ model DailyExpense {
   amount          Decimal      @db.Decimal(12, 2)
   paidBy          String       // Person name who paid
   paymentMode     PaymentMode  @default(CASH)
+  partyId         String?
+  settlementDate  DateTime?
   receiptPhotoUrl String?
   remarks         String?
 
@@ -1571,6 +1574,7 @@ model PaymentTransaction {
   photoUrl         String?   @db.Text
   remarks          String?   @db.Text
   status           String    @default("COMPLETED")
+  settlementDate   DateTime?
 
   createdBy        String?
   createdAt        DateTime  @default(now())

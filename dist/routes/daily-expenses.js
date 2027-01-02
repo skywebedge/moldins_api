@@ -21,6 +21,8 @@ const dailyExpenseSchema = zod_1.z.object({
     }),
     paidBy: zod_1.z.string().min(1, 'खर्च करने वाले व्यक्ति का नाम आवश्यक है (Paid by is required)'),
     paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CASH),
+    partyId: zod_1.z.string().optional().nullable(),
+    settlementDate: zod_1.z.string().optional().nullable(),
     receiptPhotoUrl: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
 });
@@ -104,6 +106,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
                     await tx.paymentTransaction.create({
                         data: {
                             date: data.expenseDate ? new Date(data.expenseDate) : new Date(),
+                            settlementDate: data.settlementDate ? new Date(data.settlementDate) : null,
                             partyName: bill.partyName,
                             type: 'OUTWARD_PAYMENT',
                             category: 'PURCHASE_BILL_PAYMENT',
@@ -123,6 +126,8 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
                     amount: new client_1.Prisma.Decimal(data.amount),
                     paidBy: data.paidBy,
                     paymentMode: data.paymentMode,
+                    partyId: data.partyId || null,
+                    settlementDate: data.settlementDate ? new Date(data.settlementDate) : null,
                     receiptPhotoUrl: data.receiptPhotoUrl,
                     remarks: finalRemarks || null,
                     createdBy: req.user?.name,
@@ -310,6 +315,10 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 ...(b.amount !== undefined ? { amount: new client_1.Prisma.Decimal(b.amount) } : {}),
                 ...(b.paymentMode ? { paymentMode: b.paymentMode } : {}),
                 ...(b.paidBy !== undefined ? { paidBy: b.paidBy } : {}),
+                ...(b.partyId !== undefined ? { partyId: b.partyId || null } : {}),
+                ...(b.settlementDate !== undefined
+                    ? { settlementDate: b.settlementDate ? new Date(b.settlementDate) : null }
+                    : {}),
                 ...(b.receiptPhotoUrl !== undefined
                     ? { receiptPhotoUrl: b.receiptPhotoUrl || null }
                     : b.photoUrl !== undefined

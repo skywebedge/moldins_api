@@ -24,6 +24,7 @@ const subContractorWorkSchema = zod_1.z
     }),
     paidAmount: zod_1.z.union([zod_1.z.number(), zod_1.z.string()]).default(0),
     paymentMode: (0, paymentMode_1.paymentModeField)(client_1.PaymentMode.CASH),
+    settlementDate: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
 })
     .refine((d) => Number(d.quantity) > 0 || Number(d.paidAmount || 0) > 0, {
@@ -195,12 +196,13 @@ router.get('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFact
             const headLower = (exp.expenseHead || '').toLowerCase();
             const remarksLower = (exp.remarks || '').toLowerCase();
             const combinedExp = `${headLower} ${remarksLower}`;
-            const matchedParty = contractorParties.find((c) => {
-                const cName = c.name.trim().toLowerCase();
-                const cToken = normalizeNameToken(c.name);
-                return ((cName && (headLower.includes(cName) || remarksLower.includes(cName))) ||
-                    (cToken.length >= 3 && normalizeNameToken(combinedExp).includes(cToken)));
-            });
+            const matchedParty = (exp.partyId ? contractorParties.find((c) => c.id === exp.partyId) : undefined) ||
+                contractorParties.find((c) => {
+                    const cName = c.name.trim().toLowerCase();
+                    const cToken = normalizeNameToken(c.name);
+                    return ((cName && (headLower.includes(cName) || remarksLower.includes(cName))) ||
+                        (cToken.length >= 3 && normalizeNameToken(combinedExp).includes(cToken)));
+                });
             if (!matchedParty)
                 continue;
             if (subContractorId && matchedParty.id !== String(subContractorId))
@@ -383,6 +385,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
                     paidAmount: paid,
                     balanceAmount,
                     paymentMode: data.paymentMode,
+                    settlementDate: data.settlementDate ? new Date(data.settlementDate) : null,
                     remarks: data.remarks,
                     createdBy: req.user?.name,
                 },
@@ -396,6 +399,8 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
                         amount: paid,
                         paidBy: req.user?.name || 'Factory',
                         paymentMode: created.paymentMode,
+                        partyId: data.subContractorId,
+                        settlementDate: created.settlementDate,
                         remarks: `[SubContractor:${created.id}] ${created.itemWork}${created.remarks ? ` | ${created.remarks}` : ''}`,
                         createdBy: req.user?.name,
                     },
@@ -442,6 +447,9 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
             ...(b.date ? { date: new Date(b.date) } : {}),
             ...(b.itemWork !== undefined ? { itemWork: b.itemWork } : {}),
             ...(b.paymentMode ? { paymentMode: b.paymentMode } : {}),
+            ...(b.settlementDate !== undefined
+                ? { settlementDate: b.settlementDate ? new Date(b.settlementDate) : null }
+                : {}),
             ...(b.remarks !== undefined ? { remarks: b.remarks || null } : {}),
         };
         if (qty !== undefined)
@@ -481,6 +489,8 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                             expenseHead: `Sub-Contractor: ${contractorName}`,
                             amount: rec.paidAmount,
                             paymentMode: rec.paymentMode,
+                            partyId: rec.subContractorId,
+                            settlementDate: rec.settlementDate,
                             remarks: `[SubContractor:${id}] ${rec.itemWork}${rec.remarks ? ` | ${rec.remarks}` : ''}`,
                         },
                     });
@@ -493,6 +503,8 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                             amount: rec.paidAmount,
                             paidBy: req.user?.name || 'Factory',
                             paymentMode: rec.paymentMode,
+                            partyId: rec.subContractorId,
+                            settlementDate: rec.settlementDate,
                             remarks: `[SubContractor:${id}] ${rec.itemWork}${rec.remarks ? ` | ${rec.remarks}` : ''}`,
                             createdBy: req.user?.name,
                         },

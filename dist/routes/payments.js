@@ -26,6 +26,7 @@ const paymentSchema = zod_1.z.object({
     photoUrl: zod_1.z.string().optional().nullable(),
     remarks: zod_1.z.string().optional().nullable(),
     status: zod_1.z.string().default('COMPLETED'),
+    settlementDate: zod_1.z.string().optional().nullable(),
 });
 // GET /api/payments/ledgers - Unified Khata (Account-wise Running Ledger) for all parties & accounts
 router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFactory'), async (req, res) => {
@@ -301,15 +302,17 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                 address: s.subContractor.address,
                 gstin: s.subContractor.gstin,
             });
-            const dateStr = s.date.toISOString().split('T')[0];
+            const actualDateStr = s.date.toISOString().split('T')[0];
+            const settleDateStr = s.settlementDate ? s.settlementDate.toISOString().split('T')[0] : '';
+            const dateStr = settleDateStr || actualDateStr;
             const ts = s.createdAt.toISOString();
             const workAmt = Number(s.workAmount || 0);
             const paidAmt = Number(s.paidAmount || 0);
             if (workAmt > 0) {
                 acc.entries.push({
                     id: `sub-work-${s.id}`,
-                    date: dateStr,
-                    sortKey: `${dateStr}T06-${ts}`,
+                    date: actualDateStr,
+                    sortKey: `${actualDateStr}T06-${ts}`,
                     particulars: `Work: ${s.itemWork}`,
                     subText: s.remarks || undefined,
                     rateQty: `${Number(s.quantity || 0)} × ₹${Number(s.rate || 0)}`,
@@ -321,11 +324,15 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                 });
             }
             if (paidAmt > 0) {
+                const adjNote = settleDateStr && settleDateStr !== actualDateStr
+                    ? `Paid on ${actualDateStr} • Adjusted in ${settleDateStr}`
+                    : undefined;
                 acc.entries.push({
                     id: `sub-paid-${s.id}`,
                     date: dateStr,
                     sortKey: `${dateStr}T07-${ts}`,
                     particulars: `Paid to Contractor (${s.paymentMode}) • ${s.itemWork}`,
+                    subText: adjNote,
                     source: 'CONTRACTOR',
                     debit: paidAmt,
                     credit: 0,
@@ -368,14 +375,19 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                 name: tx.partyName,
                 partyType: tx.category || 'PAYMENT',
             });
-            const dateStr = tx.date.toISOString().split('T')[0];
+            const actualDateStr = tx.date.toISOString().split('T')[0];
+            const settleDateStr = tx.settlementDate ? tx.settlementDate.toISOString().split('T')[0] : '';
+            const dateStr = settleDateStr || actualDateStr;
+            const adjNote = settleDateStr && settleDateStr !== actualDateStr
+                ? `Paid on ${actualDateStr} • Adjusted in ${settleDateStr}`
+                : '';
             const isReceipt = tx.type === 'INWARD_RECEIPT' || tx.type === 'ADVANCE_RECEIVED';
             acc.entries.push({
                 id: `tx-${tx.id}`,
                 date: dateStr,
                 sortKey: `${dateStr}T09-${tx.createdAt.toISOString()}`,
                 particulars: `${isReceipt ? 'Payment Received' : 'Payment Paid'} (${tx.paymentMode})${tx.referenceNo ? ` • Ref: ${tx.referenceNo}` : ''}`,
-                subText: tx.remarks || tx.category.replace(/_/g, ' '),
+                subText: [adjNote, tx.remarks || tx.category.replace(/_/g, ' ')].filter(Boolean).join(' | '),
                 refNo: tx.referenceNo || undefined,
                 source: 'PAYMENT',
                 debit: isReceipt ? 0 : amt,
@@ -393,10 +405,11 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                 continue;
             const headLower = (exp.expenseHead || '').trim().toLowerCase();
             const remarksLower = (exp.remarks || '').trim().toLowerCase();
-            const matchedParty = parties.find((p) => {
-                const pName = p.name.trim().toLowerCase();
-                return pName && (headLower.includes(pName) || remarksLower.includes(pName));
-            });
+            const matchedParty = (exp.partyId ? parties.find((p) => p.id === exp.partyId) : undefined) ||
+                parties.find((p) => {
+                    const pName = p.name.trim().toLowerCase();
+                    return pName && (headLower.includes(pName) || remarksLower.includes(pName));
+                });
             const matchedAcc = !matchedParty
                 ? Array.from(accountMap.values()).find((a) => {
                     const aName = (a.partyName || '').trim().toLowerCase();
@@ -416,13 +429,18 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                     gstin: matchedParty.gstin,
                 })
                 : matchedAcc;
-            const dateStr = exp.expenseDate.toISOString().split('T')[0];
+            const actualDateStr = exp.expenseDate.toISOString().split('T')[0];
+            const settleDateStr = exp.settlementDate ? exp.settlementDate.toISOString().split('T')[0] : '';
+            const dateStr = settleDateStr || actualDateStr;
+            const adjNote = settleDateStr && settleDateStr !== actualDateStr
+                ? `Paid on ${actualDateStr} • Adjusted in ${settleDateStr}`
+                : '';
             acc.entries.push({
                 id: `exp-${exp.id}`,
                 date: dateStr,
                 sortKey: `${dateStr}T10-${exp.createdAt.toISOString()}`,
                 particulars: `Daily Expense (${exp.paymentMode}) • ${exp.expenseHead}`,
-                subText: exp.remarks || `Paid by ${exp.paidBy}`,
+                subText: [adjNote, exp.remarks || `Paid by ${exp.paidBy}`].filter(Boolean).join(' | '),
                 source: 'PAYMENT',
                 debit: amt,
                 credit: 0,
@@ -472,17 +490,48 @@ router.get('/ledgers', auth_1.requireAuth, (0, auth_1.requirePermission)('canAcc
                 continue;
             acc.entries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
             let running = 0;
+            let priorBalance = 0;
+            let hasPrior = false;
             const filteredRows = [];
             for (const row of acc.entries) {
                 running += row.debit - row.credit;
-                if (startIso && row.date < startIso)
+                if (startIso && row.date < startIso) {
+                    priorBalance = running;
+                    hasPrior = true;
                     continue;
+                }
                 if (endIso && row.date > endIso)
                     continue;
+                if (startIso && hasPrior && filteredRows.length === 0 && Math.abs(priorBalance) > 0.001) {
+                    filteredRows.push({
+                        id: `bf-${acc.key}`,
+                        date: startIso,
+                        sortKey: `${startIso}T00`,
+                        particulars: 'Previous Balance (पिछला बकाया B/F)',
+                        source: 'PAYMENT',
+                        debit: priorBalance > 0 ? priorBalance : 0,
+                        credit: priorBalance < 0 ? Math.abs(priorBalance) : 0,
+                        balance: Math.abs(priorBalance),
+                        drCr: priorBalance >= 0 ? 'Dr' : 'Cr',
+                    });
+                }
                 filteredRows.push({
                     ...row,
                     balance: Math.abs(running),
                     drCr: running >= 0 ? 'Dr' : 'Cr',
+                });
+            }
+            if (filteredRows.length === 0 && startIso && hasPrior && Math.abs(priorBalance) > 0.001) {
+                filteredRows.push({
+                    id: `bf-${acc.key}`,
+                    date: startIso,
+                    sortKey: `${startIso}T00`,
+                    particulars: 'Previous Balance (पिछला बकाया B/F)',
+                    source: 'PAYMENT',
+                    debit: priorBalance > 0 ? priorBalance : 0,
+                    credit: priorBalance < 0 ? Math.abs(priorBalance) : 0,
+                    balance: Math.abs(priorBalance),
+                    drCr: priorBalance >= 0 ? 'Dr' : 'Cr',
                 });
             }
             if (filteredRows.length === 0)
@@ -593,6 +642,7 @@ router.post('/', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessFac
                 photoUrl: d.photoUrl || null,
                 remarks: d.remarks || null,
                 status: d.status || 'COMPLETED',
+                settlementDate: d.settlementDate ? new Date(d.settlementDate) : null,
                 createdBy: req.user?.id || null,
             },
         });
@@ -640,6 +690,9 @@ router.put('/:id', auth_1.requireAuth, (0, auth_1.requirePermission)('canAccessF
                 photoUrl: d.photoUrl || null,
                 remarks: d.remarks || null,
                 status: d.status || existing.status,
+                ...(d.settlementDate !== undefined
+                    ? { settlementDate: d.settlementDate ? new Date(d.settlementDate) : null }
+                    : {}),
             },
         });
         return res.json({
